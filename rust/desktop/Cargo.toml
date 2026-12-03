@@ -10,3 +10,4 @@ eframe.workspace = true
 hex = "0.4.3"
 pulse-core = { path = "../core" }
 serde.workspace = true
+serde_json = "1.0.154"

@@ -49,6 +49,14 @@ pub enum AccountError {
     InvalidEnvelope,
     #[error("the peer has not been verified in this account")]
     UnverifiedContact,
+    #[error("message has already been processed")]
+    ReplayedMessage,
+    #[error("message exceeds the local encrypted history limit")]
+    MessageTooLarge,
+    #[error("encrypted message history is full; clear older history to continue")]
+    HistoryFull,
+    #[error("the encrypted chat payload must be valid UTF-8 text")]
+    InvalidMessageText,
     #[error("system clock is before the Unix epoch")]
     Clock,
     #[error("the operating system random number generator failed")]
@@ -87,6 +95,8 @@ pub struct PublicDeviceBundle {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VerifiedContact {
     pub alias: String,
+    #[serde(default)]
+    pub usid: String,
     pub hashed_usid: String,
     pub device_id: u32,
     pub identity_key: Vec<u8>,
@@ -218,6 +228,7 @@ impl LocalAccount {
         let mut contacts = load_contacts(&transaction)?;
         let contact = VerifiedContact {
             alias: alias.to_owned(),
+            usid: peer_usid.to_owned(),
             hashed_usid: crate::addressing::hashed_usid(peer_usid),
             device_id,
             identity_key: identity.serialize().to_vec(),
@@ -414,7 +425,7 @@ pub(crate) fn load_public_bundle(
     Ok(bundle)
 }
 
-fn validate_usid(usid: &str) -> Result<(), AccountError> {
+pub(crate) fn validate_usid(usid: &str) -> Result<(), AccountError> {
     if usid.len() != 64
         || !usid
             .bytes()

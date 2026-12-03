@@ -14,12 +14,12 @@ Build the Rust Pulse server and client from the Phase 0 Halonyx behavior invento
 | Relay key directory | in progress | SQLite bundle storage and single-use atomic OPK claims are implemented and concurrency-tested; no HTTP route until account authentication is specified. |
 | AT Protocol identity/discovery | in progress | Session opt-in handle-to-DID lookup exists. It does not validate a DID document, link an account, fetch keys, or publish records. |
 | Shared client core | in progress | DLP scanner and custom rules are implemented; DLP settings persist. Read-only ATProto handle resolution is in `pulse-core::atproto`. Local accounts persist verified contacts and trust only exact libsignal safety-number matches. |
-| Native desktop client | in progress | Chats, Data protection, AT Protocol lookup, local account setup, verified contacts, and Settings pages. Contact trust requires out-of-band comparison; relay discovery and messaging remain open. |
+| Native desktop client | in progress | Chats, DLP preview/scanning, AT Protocol lookup, local account setup, verified contacts, and Settings. It supports experimental manual encrypted-envelope exchange after out-of-band safety-number verification; network transport remains open. |
 | Benchmark commands | open | Preserve the original CLI entry points after the application contract is defined. |
 
 ## Accepted decisions
 
-See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpoint; the crypto vault and relay key directory are not connected to network routes. The desktop supports local accounts and verified contacts, but not chat delivery. No end-to-end security claim is made.
+See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpoint; the crypto vault and relay key directory are not connected to network routes. The desktop can exchange encrypted envelopes manually but has no automated chat transport. No end-to-end security claim is made.
 
 ## Next work
 

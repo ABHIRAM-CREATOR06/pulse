@@ -1,9 +1,10 @@
 use std::{sync::mpsc, thread};
 
 use eframe::egui;
-use pulse_core::account::{LocalAccount, VerifiedContact};
+use pulse_core::account::{LocalAccount, PublicDeviceBundle, VerifiedContact};
 use pulse_core::atproto::resolve_handle;
 use pulse_core::dlp::{Config, CustomRule, Engine, Mode, ScanResult, Severity};
+use pulse_core::messaging::{ChatMessage, EncryptedEnvelope, MessageDirection};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -58,6 +59,22 @@ struct PulseDesktop {
     contact_confirmation: String,
     contact_compared_out_of_band: bool,
     contact_error: Option<String>,
+    bundle_input: String,
+    peer_bundle: Option<PublicDeviceBundle>,
+    bundle_error: Option<String>,
+    session_status: Option<String>,
+    chat_contact_route: Option<String>,
+    chat_draft: String,
+    chat_scan: Option<ScanResult>,
+    chat_scan_draft: Option<String>,
+    chat_scan_config: Option<String>,
+    chat_warn_confirmed: bool,
+    chat_error: Option<String>,
+    chat_outgoing_json: Option<String>,
+    chat_incoming_json: String,
+    chat_incoming_plaintext: Option<String>,
+    chat_history: Vec<ChatMessage>,
+    chat_history_route: Option<String>,
 }
 
 impl Default for PulseDesktop {
@@ -66,10 +83,17 @@ impl Default for PulseDesktop {
             Ok(account) => (account, None),
             Err(error) => (None, Some(error.to_string())),
         };
-        let contacts = account
-            .as_ref()
-            .and_then(|account| account.verified_contacts().ok())
-            .unwrap_or_default();
+        let mut contact_load_error = None;
+        let contacts = match account.as_ref() {
+            Some(account) => match account.verified_contacts() {
+                Ok(contacts) => contacts,
+                Err(error) => {
+                    contact_load_error = Some(error.to_string());
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
         Self {
             page: Page::Chats,
             draft: String::new(),
@@ -92,7 +116,23 @@ impl Default for PulseDesktop {
             contact_fingerprint: None,
             contact_confirmation: String::new(),
             contact_compared_out_of_band: false,
-            contact_error: None,
+            contact_error: contact_load_error,
+            bundle_input: String::new(),
+            peer_bundle: None,
+            bundle_error: None,
+            session_status: None,
+            chat_contact_route: None,
+            chat_draft: String::new(),
+            chat_scan: None,
+            chat_scan_draft: None,
+            chat_scan_config: None,
+            chat_warn_confirmed: false,
+            chat_error: None,
+            chat_outgoing_json: None,
+            chat_incoming_json: String::new(),
+            chat_incoming_plaintext: None,
+            chat_history: Vec::new(),
+            chat_history_route: None,
         }
     }
 }
@@ -124,9 +164,19 @@ impl eframe::App for PulseDesktop {
             self.account_task = None;
             match result {
                 Ok(account) => {
-                    self.contacts = account.verified_contacts().unwrap_or_default();
+                    match account.verified_contacts() {
+                        Ok(contacts) => {
+                            self.contacts = contacts;
+                            self.account_error = None;
+                            self.contact_error = None;
+                        }
+                        Err(error) => {
+                            self.contacts.clear();
+                            self.account_error = Some(error.to_string());
+                            self.contact_error = self.account_error.clone();
+                        }
+                    }
                     self.account = Some(account);
-                    self.account_error = None;
                     self.usid_input.clear();
                 }
                 Err(error) => self.account_error = Some(error),
@@ -204,7 +254,28 @@ impl PulseDesktop {
                 account.public_bundle().device_id,
                 account.public_bundle().one_time_pre_keys.len()
             ));
-            ui.label("Share your USID only with people you intend to contact. Contacts, key publication, and messaging are not available yet.");
+            ui.label("Share your USID and public bundle only with people you intend to contact. One-time pre-keys are excluded from this direct-share bundle.");
+            ui.collapsing("Share signed public bundle", |ui| {
+                let mut bundle = account.public_bundle().clone();
+                bundle.one_time_pre_keys.clear();
+                match serde_json::to_string_pretty(&bundle) {
+                    Ok(mut bundle_json) => {
+                        if ui.button("Copy bundle JSON").clicked() {
+                            ui.ctx().copy_text(bundle_json.clone());
+                        }
+                        ui.add(
+                            egui::TextEdit::multiline(&mut bundle_json)
+                                .interactive(false)
+                                .desired_rows(5)
+                                .desired_width(f32::INFINITY),
+                        );
+                    }
+                    Err(error) => {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
+                    }
+                }
+                ui.label("The bundle contains public identity and signed pre-key material. Compare its identity key with the safety number in Contacts before trusting it.");
+            });
         } else {
             let pending = self.account_task.is_some();
             ui.label("Create a new encrypted local profile or restore one with its private USID.");
@@ -307,6 +378,9 @@ impl PulseDesktop {
     fn show_contacts(&mut self, ui: &mut egui::Ui) {
         ui.heading("Verified contacts");
         ui.label("Contacts are encrypted in this device's account vault. No relay lookup or message sending is connected.");
+        if let Some(error) = &self.contact_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
         ui.add_space(8.0);
         if self.account.is_none() {
             ui.colored_label(
@@ -325,6 +399,9 @@ impl PulseDesktop {
                         "Route {} · device {}",
                         contact.hashed_usid, contact.device_id
                     ));
+                    if contact.usid.is_empty() {
+                        ui.colored_label(egui::Color32::YELLOW, "This contact needs its private USID re-entered before manual message exchange.");
+                    }
                     ui.monospace(&contact.safety_number);
                 });
             }
@@ -345,6 +422,46 @@ impl PulseDesktop {
             ui.label("Identity public key (hex)");
             ui.text_edit_singleline(&mut self.contact_identity_key);
         });
+        ui.label("Paste the peer's signed public bundle JSON to prepare an encrypted session. Its identity key is checked against the trusted contact.");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.bundle_input)
+                .hint_text("Public bundle JSON")
+                .desired_rows(5)
+                .desired_width(f32::INFINITY),
+        );
+        if ui.button("Load public bundle").clicked() {
+            let parsed = serde_json::from_str::<PublicDeviceBundle>(&self.bundle_input)
+                .map_err(|error| format!("Bundle JSON is invalid: {error}"))
+                .and_then(|bundle| {
+                    if bundle.version != 1
+                        || bundle.device_id != 1
+                        || bundle.hashed_usid
+                            != pulse_core::addressing::hashed_usid(&self.contact_usid)
+                    {
+                        return Err("Bundle version, device, or USID does not match.".into());
+                    }
+                    Ok(bundle)
+                });
+            match parsed {
+                Ok(bundle) => {
+                    self.contact_identity_key = hex::encode(&bundle.identity_key);
+                    self.peer_bundle = Some(bundle);
+                    self.bundle_error = None;
+                    self.contact_fingerprint = None;
+                    self.session_status = None;
+                }
+                Err(error) => {
+                    self.peer_bundle = None;
+                    self.bundle_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = &self.bundle_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        if self.peer_bundle.is_some() {
+            ui.colored_label(egui::Color32::LIGHT_GREEN, "A public bundle is loaded. It contains no one-time key claim; direct sharing is for manual session setup only.");
+        }
         if ui.button("Compute safety number").clicked() {
             self.contact_fingerprint = None;
             self.contact_confirmation.clear();
@@ -425,17 +542,292 @@ impl PulseDesktop {
             ui.add_space(8.0);
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
+        let trusted_bundle = self.peer_bundle.clone().and_then(|bundle| {
+            self.contacts
+                .iter()
+                .find(|contact| {
+                    contact.hashed_usid == bundle.hashed_usid
+                        && contact.device_id == bundle.device_id
+                        && contact.identity_key == bundle.identity_key
+                })
+                .cloned()
+                .map(|contact| (contact, bundle))
+        });
+        if let Some((contact, bundle)) = trusted_bundle {
+            ui.add_space(10.0);
+            if ui
+                .button(format!("Start encrypted session with {}", contact.alias))
+                .clicked()
+            {
+                match self
+                    .account
+                    .as_ref()
+                    .unwrap()
+                    .initiate_session(&contact.usid, &bundle)
+                {
+                    Ok(()) => {
+                        self.session_status = Some(format!(
+                            "Encrypted session ready for {}. Transport remains manual and no relay is connected.",
+                            contact.alias
+                        ))
+                    }
+                    Err(error) => self.session_status = Some(error.to_string()),
+                }
+            }
+        }
+        if let Some(status) = &self.session_status {
+            ui.label(status);
+        }
     }
 
     fn show_chats(&mut self, ui: &mut egui::Ui) {
         ui.heading("Chats");
-        ui.add_space(12.0);
-        ui.label("No account is connected.");
-        ui.label("Encrypted messaging and file transfer are not available in this build.");
-        ui.add_space(16.0);
-        ui.label("Open Data protection to inspect a draft locally. Draft text stays in this process and is not sent.");
-        if ui.button("Inspect a draft").clicked() {
-            self.page = Page::DataProtection;
+        ui.label("Experimental local encrypted-envelope exchange. No network relay or chat history is connected; messages must be transferred manually.");
+        let Some(account) = self.account.as_ref() else {
+            ui.add_space(10.0);
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "Create or open a local account first.",
+            );
+            if ui.button("Open local account").clicked() {
+                self.page = Page::Account;
+            }
+            return;
+        };
+        if self.contacts.is_empty() {
+            ui.add_space(10.0);
+            ui.label("Add and verify a contact before opening an encrypted session.");
+            if ui.button("Open contacts").clicked() {
+                self.page = Page::Contacts;
+            }
+            return;
+        }
+        let usable_contact_routes: Vec<_> = self
+            .contacts
+            .iter()
+            .filter(|contact| !contact.usid.is_empty())
+            .map(|contact| contact.hashed_usid.clone())
+            .collect();
+        if usable_contact_routes.is_empty() {
+            ui.label(
+                "Existing contacts need their private USID re-entered before manual exchange.",
+            );
+            if ui.button("Open contacts").clicked() {
+                self.page = Page::Contacts;
+            }
+            return;
+        }
+
+        let selected_route = self
+            .chat_contact_route
+            .as_ref()
+            .filter(|route| {
+                self.contacts
+                    .iter()
+                    .any(|c| &c.hashed_usid == *route && !c.usid.is_empty())
+            })
+            .cloned()
+            .unwrap_or_else(|| usable_contact_routes[0].clone());
+        let mut selected = selected_route.clone();
+        let selected_name = self
+            .contacts
+            .iter()
+            .find(|contact| contact.hashed_usid == selected_route)
+            .map(|contact| contact.alias.as_str())
+            .unwrap_or("Select contact");
+        egui::ComboBox::from_label("Contact")
+            .selected_text(selected_name)
+            .show_ui(ui, |ui| {
+                for contact in &self.contacts {
+                    if !contact.usid.is_empty() {
+                        ui.selectable_value(
+                            &mut selected,
+                            contact.hashed_usid.clone(),
+                            &contact.alias,
+                        );
+                    }
+                }
+            });
+        if selected != selected_route {
+            self.chat_scan = None;
+            self.chat_scan_draft = None;
+            self.chat_scan_config = None;
+            self.chat_outgoing_json = None;
+            self.chat_incoming_plaintext = None;
+        }
+        self.chat_contact_route = Some(selected.clone());
+        let Some(contact) = self
+            .contacts
+            .iter()
+            .find(|contact| contact.hashed_usid == selected && !contact.usid.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        ui.label(format!(
+            "Messages to {} are encrypted locally before you copy the envelope.",
+            contact.alias
+        ));
+
+        ui.add_space(10.0);
+        ui.heading("Compose");
+        let draft_response = ui.add(
+            egui::TextEdit::multiline(&mut self.chat_draft)
+                .hint_text("Message text; kept in memory only")
+                .desired_rows(5)
+                .desired_width(f32::INFINITY),
+        );
+        if draft_response.changed() {
+            self.chat_scan = None;
+            self.chat_scan_draft = None;
+            self.chat_scan_config = None;
+            self.chat_warn_confirmed = false;
+            self.chat_outgoing_json = None;
+        }
+        if ui.button("Scan draft").clicked() {
+            match Engine::new(self.config.clone()) {
+                Ok(engine) => {
+                    let scan = engine.scan(&self.chat_draft);
+                    self.chat_scan = Some(scan);
+                    self.chat_scan_draft = Some(self.chat_draft.clone());
+                    self.chat_scan_config = serde_json::to_string(&self.config).ok();
+                    self.chat_warn_confirmed = false;
+                    self.chat_error = None;
+                }
+                Err(error) => self.chat_error = Some(error.to_string()),
+            }
+        }
+        if let Some(scan) = &self.chat_scan {
+            if scan.has_violation {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    format!("{} DLP finding(s)", scan.violations.len()),
+                );
+                for finding in &scan.violations {
+                    ui.label(format!(
+                        "{} · {} · {}",
+                        finding.rule_name, finding.category_label, finding.masked_snippet
+                    ));
+                }
+                if self.config.mode == Mode::Redact {
+                    ui.label("Redacted text will be encrypted and copied.");
+                    let mut redacted_preview = scan.redacted_text.clone();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut redacted_preview)
+                            .interactive(false)
+                            .desired_rows(3),
+                    );
+                }
+            } else {
+                ui.colored_label(egui::Color32::LIGHT_GREEN, "No enabled DLP rule matched.");
+            }
+            if scan.has_violation && self.config.mode == Mode::Warn {
+                ui.checkbox(
+                    &mut self.chat_warn_confirmed,
+                    "Continue despite the DLP findings",
+                );
+            }
+        }
+        if let Some(error) = &self.chat_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+        let scan_is_current = self.chat_scan.is_some()
+            && self.chat_scan_draft.as_deref() == Some(self.chat_draft.as_str())
+            && self.chat_scan_config.as_deref()
+                == serde_json::to_string(&self.config).ok().as_deref();
+        let can_encrypt = scan_is_current
+            && self.chat_scan.as_ref().is_some_and(|scan| {
+                !(scan.has_violation && self.config.mode == Mode::Block)
+                    && !(scan.has_violation
+                        && self.config.mode == Mode::Warn
+                        && !self.chat_warn_confirmed)
+            });
+        if ui
+            .add_enabled(
+                can_encrypt,
+                egui::Button::new("Encrypt and prepare envelope"),
+            )
+            .clicked()
+        {
+            let payload = self.chat_scan.as_ref().map(|scan| {
+                if self.config.mode == Mode::Redact {
+                    scan.redacted_text.as_str()
+                } else {
+                    self.chat_draft.as_str()
+                }
+            });
+            let result = payload
+                .ok_or_else(|| "Scan this draft before encrypting.".to_owned())
+                .and_then(|payload| {
+                    account
+                        .encrypt_for(&contact.usid, contact.device_id, payload.as_bytes())
+                        .map_err(|error| error.to_string())
+                })
+                .and_then(|envelope| {
+                    serde_json::to_string_pretty(&envelope)
+                        .map_err(|error| format!("Could not serialize encrypted envelope: {error}"))
+                });
+            match result {
+                Ok(json) => {
+                    self.chat_outgoing_json = Some(json);
+                    self.chat_error = None;
+                }
+                Err(error) => self.chat_error = Some(error),
+            }
+        }
+        if let Some(envelope) = &self.chat_outgoing_json {
+            ui.horizontal(|ui| {
+                ui.strong("Encrypted envelope ready");
+                if ui.button("Copy ciphertext JSON").clicked() {
+                    ui.ctx().copy_text(envelope.clone());
+                }
+            });
+            let mut preview = envelope.clone();
+            ui.add(
+                egui::TextEdit::multiline(&mut preview)
+                    .interactive(false)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+        }
+
+        ui.add_space(14.0);
+        ui.heading("Receive an encrypted envelope");
+        ui.add(
+            egui::TextEdit::multiline(&mut self.chat_incoming_json)
+                .hint_text("Paste envelope JSON from this verified contact")
+                .desired_rows(4)
+                .desired_width(f32::INFINITY),
+        );
+        if ui.button("Decrypt envelope").clicked() {
+            let result = serde_json::from_str::<EncryptedEnvelope>(&self.chat_incoming_json)
+                .map_err(|error| format!("Envelope JSON is invalid: {error}"))
+                .and_then(|envelope| {
+                    account
+                        .decrypt_from(&contact.usid, &envelope)
+                        .map_err(|error| error.to_string())
+                })
+                .and_then(|plaintext| {
+                    String::from_utf8(plaintext)
+                        .map_err(|_| "Decrypted message is not valid UTF-8.".to_owned())
+                });
+            match result {
+                Ok(plaintext) => {
+                    self.chat_incoming_plaintext = Some(plaintext);
+                    self.chat_error = None;
+                }
+                Err(error) => self.chat_error = Some(error),
+            }
+        }
+        if let Some(plaintext) = &self.chat_incoming_plaintext {
+            ui.label("Decrypted plaintext (memory only):");
+            let mut plaintext = plaintext.clone();
+            ui.add(
+                egui::TextEdit::multiline(&mut plaintext)
+                    .interactive(false)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
         }
     }
 

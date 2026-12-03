@@ -8,7 +8,7 @@
 - The AT Protocol page sends the public handle to a fixed XRPC resolver after the user enables lookup. It shows only a DID hint; it does not fetch a DID document, verify the handle bidirectionally, link a Pulse ID, or publish records.
 - The server binds to `127.0.0.1:3000` by default and serves only `GET /healthz`.
 - `PULSE_BIND_ADDR` changes the listener address.
-- The core has persistent libsignal sessions, local accounts, verified contact storage, and local encrypted-envelope APIs. Session setup requires an already verified contact and validates signed EC/Kyber pre-keys. The app has local account/contact screens but no chat delivery UI. Contact identity exchange is manual. There is no authenticated relay account, network messaging, file transfer, AT Protocol key discovery, or record publishing.
+- The core has persistent libsignal sessions, local accounts, verified contact storage, and local encrypted-envelope APIs. Session setup requires an already verified contact and validates signed EC/Kyber pre-keys. The desktop exports a public bundle with OPKs omitted, imports peer bundles, supports manual session setup, scans text with DLP, and encrypts/decrypts envelopes for copy/paste. It has no automated relay transport or message history. There is no authenticated relay account, file transfer, AT Protocol key discovery, or record publishing.
 - Do not present the health endpoint as proof that messaging is ready.
 
 ## Commands
@@ -24,9 +24,9 @@ cargo run -p pulse-desktop
 
 ## Next implementation gates
 
-1. Add peer contact exchange and explicit safety-number verification UI; keep sends paused until the peer is verified.
-2. Specify account registration, device authentication, relay bundle publishing and OPK claim endpoints before connecting the existing SQLite directory to HTTP.
-3. Add a reviewed versioned mailbox contract and persistent delivery/acknowledgement state. Keep message routes disabled until the full cross-platform persistence and recovery gates pass.
+1. Define account registration and device authentication; specify relay key publication/OPK claims before connecting the existing directory to HTTP.
+2. Review the versioned envelope and define persistent mailbox delivery, acknowledgements, ordering, expiry, and idempotency. Keep message routes disabled until the reviewed contract and full cross-platform persistence gates pass.
+3. Add encrypted message history, identity-change warnings, and safe contact/key rotation after the storage schema is reviewed.
 4. Validate corrupt-state recovery and run Windows, Linux, and macOS builds and harnesses. ATProto record publishing stays disabled; the user requested read-only validation only.
 
 ## Latest Windows checkpoint

@@ -7,22 +7,23 @@
 
 
 
-> **Development status:** Pulse is not ready for messaging. The desktop supports local account setup and saving a contact after an out-of-band libsignal safety-number comparison. Encrypted account storage and the libsignal adapter are exercised by tests, but peer discovery, authenticated relay registration, message delivery, and file transfer are not connected.
+> **Development status:** Pulse is not ready for network messaging. The desktop supports local accounts, safety-number verified contacts, and experimental manual exchange of encrypted envelopes. There is no authenticated relay account or automatic message delivery, and file transfer is not implemented.
 
 ## What is Pulse?
 
 Pulse is a native desktop messaging project built with Rust. It is a new protocol design informed by Halonyx; it is not wire-compatible with Halonyx's JavaScript clients. The relay is intended to handle encrypted payloads and opaque routing metadata, while message content and DLP scanning stay on the client.
 
-The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsignal) at commit [`b248c7c0fff748b3a105cdd224e9205144996b6c`](https://github.com/signalapp/libsignal/tree/b248c7c0fff748b3a105cdd224e9205144996b6c). No end-to-end security claim is made: the Pulse adapter and durable store recovery gates are still in progress, and the desktop and relay do not send messages.
+The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsignal) at commit [`b248c7c0fff748b3a105cdd224e9205144996b6c`](https://github.com/signalapp/libsignal/tree/b248c7c0fff748b3a105cdd224e9205144996b6c). No end-to-end security claim is made: the desktop can encrypt and decrypt locally verified envelopes for manual copy/paste transfer, while the relay has no messaging endpoint and cross-platform durable-store recovery gates remain open.
 
 ## Available in this build
 
 - Native desktop shell built with eframe and egui.
 - Local encrypted account creation and restore, plus an encrypted verified-contact list. Contact trust requires the user to confirm the complete safety number through a separate trusted channel.
+- Experimental manual message exchange: share a versioned signed public bundle without OPKs, verify its identity, establish a post-quantum session, scan text with DLP, then copy/paste encrypted envelopes. No automated relay transport or message history is available.
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.
 - Session opt-in, read-only AT Protocol handle resolution. A result is a public DID hint, not a trusted messaging identity; the resolver sees the requested public handle and the client's IP address.
 - Loopback relay shell with `GET /healthz` on `127.0.0.1:3000`.
-- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; a SQLite relay key directory with single-use atomic pre-key claims; and core APIs for trusted post-quantum session setup plus encrypted versioned envelopes. Windows tests exercise two-peer message exchange across vault reopen. The messaging APIs are not connected to desktop chat or authenticated relay routes, so users cannot send or receive application messages yet.
+- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; a SQLite relay key directory with single-use atomic pre-key claims; and core APIs for trusted post-quantum session setup plus encrypted versioned envelopes. Windows tests exercise two-peer message exchange across vault reopen. Network transport is not implemented; manual envelope copy/paste is experimental and no cross-platform security claim is made.
 
 ## Build and run
 

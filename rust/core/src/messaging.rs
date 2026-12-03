@@ -21,12 +21,43 @@ use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    account::{AccountError, LocalAccount, PublicDeviceBundle, load_contacts},
+    account::{AccountError, LocalAccount, PublicDeviceBundle, load_contacts, validate_usid},
     addressing::{hashed_usid, protocol_address},
+    vault::SignalVaultTransaction,
 };
 
 const MAX_ENVELOPE_CIPHERTEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENVELOPE_BASE64_BYTES: usize = MAX_ENVELOPE_CIPHERTEXT_BYTES.div_ceil(3) * 4;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_HISTORY_MESSAGES: usize = 5_000;
+const HISTORY_INDEX_RECORD: &str = "message-history-index-v1";
+const HISTORY_NAMESPACE: &str = "message-history-v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageDirection {
+    Outgoing,
+    Incoming,
+}
+
+/// One plaintext message stored inside the account's encrypted vault.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMessage {
+    pub id: String,
+    pub peer_route: String,
+    pub direction: MessageDirection,
+    pub text: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryIndex {
+    ids: Vec<String>,
+    encoded_bytes: usize,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -111,9 +142,12 @@ impl LocalAccount {
         plaintext: &[u8],
     ) -> Result<EncryptedEnvelope, AccountError> {
         let route = hashed_usid(peer_usid);
-        if route == self.hashed_usid || plaintext.len() > MAX_ENVELOPE_CIPHERTEXT_BYTES {
+        if route == self.hashed_usid || plaintext.len() > MAX_MESSAGE_BYTES {
             return Err(AccountError::InvalidEnvelope);
         }
+        let text = std::str::from_utf8(plaintext)
+            .map_err(|_| AccountError::InvalidMessageText)?
+            .to_owned();
         require_contact(self, &route, device_id)?;
         let remote =
             protocol_address(&route, device_id).map_err(|_| AccountError::InvalidContact)?;
@@ -147,11 +181,21 @@ impl LocalAccount {
         let envelope = EncryptedEnvelope {
             v: 1,
             id: hex::encode(id.as_ref()),
-            recipient: route,
+            recipient: route.clone(),
             recipient_device: device_id,
             kind,
             ciphertext: STANDARD.encode(bytes),
         };
+        append_history(
+            &transaction,
+            ChatMessage {
+                id: envelope.id.clone(),
+                peer_route: route,
+                direction: MessageDirection::Outgoing,
+                text,
+                created_at_ms: unix_time_ms()?,
+            },
+        )?;
         drop(stores);
         transaction.commit()?;
         Ok(envelope)
@@ -186,6 +230,10 @@ impl LocalAccount {
         if ciphertext.is_empty() || ciphertext.len() > MAX_ENVELOPE_CIPHERTEXT_BYTES {
             return Err(AccountError::InvalidEnvelope);
         }
+        let transaction = self.vault.begin_signal_transaction()?;
+        if history_index(&transaction)?.ids.contains(&envelope.id) {
+            return Err(AccountError::ReplayedMessage);
+        }
         let message = match envelope.kind {
             CiphertextKind::Signal => {
                 CiphertextMessage::SignalMessage(SignalMessage::try_from(ciphertext.as_slice())?)
@@ -199,7 +247,6 @@ impl LocalAccount {
         let local =
             protocol_address(&self.hashed_usid, 1).map_err(|_| AccountError::InvalidContact)?;
         let mut rng = secure_rng()?;
-        let transaction = self.vault.begin_signal_transaction()?;
         let mut stores = transaction.stores();
         let plaintext = futures_executor::block_on(message_decrypt(
             &message,
@@ -212,10 +259,142 @@ impl LocalAccount {
             &mut stores.kyber_pre_keys,
             &mut rng,
         ))?;
+        let text =
+            String::from_utf8(plaintext.clone()).map_err(|_| AccountError::InvalidMessageText)?;
+        append_history(
+            &transaction,
+            ChatMessage {
+                id: envelope.id.clone(),
+                peer_route: sender_route,
+                direction: MessageDirection::Incoming,
+                text,
+                created_at_ms: unix_time_ms()?,
+            },
+        )?;
         drop(stores);
         transaction.commit()?;
         Ok(plaintext)
     }
+
+    /// Reads one conversation from the encrypted account history.
+    pub fn conversation(&self, peer_usid: &str) -> Result<Vec<ChatMessage>, AccountError> {
+        validate_usid(peer_usid)?;
+        let route = hashed_usid(peer_usid);
+        let transaction = self.vault.begin_signal_transaction()?;
+        let index = history_index(&transaction)?;
+        let mut messages = Vec::new();
+        for id in index.ids {
+            let bytes = transaction
+                .load_record(HISTORY_NAMESPACE, &id)?
+                .ok_or(AccountError::InvalidEncryptedState)?;
+            let message: ChatMessage =
+                serde_json::from_slice(&bytes).map_err(|_| AccountError::InvalidEncryptedState)?;
+            if message.peer_route == route {
+                messages.push(message);
+            }
+        }
+        transaction.commit()?;
+        Ok(messages)
+    }
+
+    /// Removes one conversation's local history without changing ratchet state.
+    pub fn clear_conversation_history(&self, peer_usid: &str) -> Result<(), AccountError> {
+        validate_usid(peer_usid)?;
+        let route = hashed_usid(peer_usid);
+        let transaction = self.vault.begin_signal_transaction()?;
+        let mut index = history_index(&transaction)?;
+        let mut retained = Vec::with_capacity(index.ids.len());
+        let mut retained_bytes = 0usize;
+        for id in index.ids {
+            let bytes = transaction
+                .load_record(HISTORY_NAMESPACE, &id)?
+                .ok_or(AccountError::InvalidEncryptedState)?;
+            let message: ChatMessage =
+                serde_json::from_slice(&bytes).map_err(|_| AccountError::InvalidEncryptedState)?;
+            if message.peer_route == route {
+                transaction.delete_record(HISTORY_NAMESPACE, &id)?;
+            } else {
+                retained_bytes = retained_bytes
+                    .checked_add(bytes.len())
+                    .ok_or(AccountError::InvalidEncryptedState)?;
+                retained.push(id);
+            }
+        }
+        index.ids = retained;
+        index.encoded_bytes = retained_bytes;
+        if index.ids.is_empty() {
+            transaction.delete_app_record(HISTORY_INDEX_RECORD)?;
+        } else {
+            save_history_index(&transaction, &index)?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+}
+
+fn history_index(transaction: &SignalVaultTransaction) -> Result<HistoryIndex, AccountError> {
+    let index = transaction
+        .load_app_record(HISTORY_INDEX_RECORD)?
+        .map(|bytes| {
+            serde_json::from_slice::<HistoryIndex>(&bytes)
+                .map_err(|_| AccountError::InvalidEncryptedState)
+        })
+        .unwrap_or_else(|| Ok(HistoryIndex::default()))?;
+    if index.ids.len() > MAX_HISTORY_MESSAGES
+        || index.encoded_bytes > MAX_HISTORY_BYTES
+        || index.ids.iter().any(|id| {
+            id.len() != 32
+                || !id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+    {
+        return Err(AccountError::InvalidEncryptedState);
+    }
+    Ok(index)
+}
+
+fn append_history(
+    transaction: &SignalVaultTransaction,
+    message: ChatMessage,
+) -> Result<(), AccountError> {
+    if message.text.len() > MAX_MESSAGE_BYTES {
+        return Err(AccountError::MessageTooLarge);
+    }
+    let mut index = history_index(transaction)?;
+    if index.ids.contains(&message.id) {
+        return Err(AccountError::ReplayedMessage);
+    }
+    let encoded = serde_json::to_vec(&message).map_err(|_| AccountError::InvalidEncryptedState)?;
+    let new_size = index
+        .encoded_bytes
+        .checked_add(encoded.len())
+        .ok_or(AccountError::HistoryFull)?;
+    if index.ids.len() >= MAX_HISTORY_MESSAGES || new_size > MAX_HISTORY_BYTES {
+        return Err(AccountError::HistoryFull);
+    }
+    transaction.save_record(HISTORY_NAMESPACE, &message.id, &encoded)?;
+    index.ids.push(message.id);
+    index.encoded_bytes = new_size;
+    save_history_index(transaction, &index)
+}
+
+fn save_history_index(
+    transaction: &SignalVaultTransaction,
+    index: &HistoryIndex,
+) -> Result<(), AccountError> {
+    let encoded = serde_json::to_vec(index).map_err(|_| AccountError::InvalidEncryptedState)?;
+    transaction.save_app_record(HISTORY_INDEX_RECORD, &encoded)?;
+    Ok(())
+}
+
+fn unix_time_ms() -> Result<u64, AccountError> {
+    SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| AccountError::Clock)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| AccountError::Clock)
 }
 
 fn require_contact(
@@ -362,6 +541,14 @@ mod tests {
             b"encrypted hello"
         );
         assert!(bob.decrypt_from(&alice_usid, &first).is_err());
+        assert_eq!(
+            bob.conversation(&alice_usid)
+                .expect("read received history")
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["encrypted hello"]
+        );
 
         alice = reopen(root.path(), &alice_usid, 0x31);
         bob = reopen(root.path(), &bob_usid, 0x42);
@@ -374,6 +561,24 @@ mod tests {
                 .decrypt_from(&bob_usid, &reply)
                 .expect("decrypt reply after reopen"),
             b"encrypted reply"
+        );
+        assert_eq!(
+            alice
+                .conversation(&bob_usid)
+                .expect("read sent and received history")
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["encrypted hello", "encrypted reply"]
+        );
+        alice
+            .clear_conversation_history(&bob_usid)
+            .expect("clear only this local conversation");
+        assert!(
+            alice
+                .conversation(&bob_usid)
+                .expect("empty history")
+                .is_empty()
         );
     }
 

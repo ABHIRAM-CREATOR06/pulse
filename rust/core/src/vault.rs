@@ -386,6 +386,31 @@ impl SignalVaultTransaction {
         self.codec.put(&self.connection, "app", key, value)
     }
 
+    pub(crate) fn delete_app_record(&self, key: &str) -> Result<(), VaultError> {
+        self.codec.delete(&self.connection, "app", key)
+    }
+
+    pub(crate) fn load_record(
+        &self,
+        namespace: &str,
+        key: &str,
+    ) -> Result<Option<Vec<u8>>, VaultError> {
+        self.codec.get(&self.connection, namespace, key)
+    }
+
+    pub(crate) fn save_record(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: &[u8],
+    ) -> Result<(), VaultError> {
+        self.codec.put(&self.connection, namespace, key, value)
+    }
+
+    pub(crate) fn delete_record(&self, namespace: &str, key: &str) -> Result<(), VaultError> {
+        self.codec.delete(&self.connection, namespace, key)
+    }
+
     /// Explicitly accepts a changed remote identity. Call only after an
     /// out-of-band safety-number check; this write remains uncommitted until
     /// the enclosing transaction commits.
