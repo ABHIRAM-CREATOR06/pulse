@@ -182,6 +182,13 @@ impl RelayAuthStore {
         {
             return Err(RelayAuthError::InvalidProof);
         }
+        if let Some(existing_identity) = self.key_directory.identity_key(route_id, 1)? {
+            return if existing_identity == bundle.identity_key {
+                Ok(())
+            } else {
+                Err(KeyDirectoryError::IdentityChanged.into())
+            };
+        }
         let (bundle, opks) = directory_bundle(bundle);
         self.key_directory
             .publish_device(route_id, 1, &bundle, &opks)?;
@@ -570,6 +577,21 @@ mod tests {
             .expect("device registered");
         assert_eq!(claimed.one_time_pre_keys.len(), 1);
         assert_eq!(claimed.one_time_pre_keys[0].id, 7);
+        let retry = store
+            .issue_challenge(&route, 1, now)
+            .expect("issue idempotent registration challenge");
+        let signature = sign_auth_challenge(
+            &identity,
+            &route,
+            1,
+            &retry.nonce,
+            retry.expires_at_unix_ms,
+            &mut rng,
+        )
+        .expect("sign idempotent registration proof");
+        store
+            .register_device(&route, &bundle, &retry.nonce, &signature, now)
+            .expect("same identity registration is idempotent");
         assert!(
             store
                 .claim_public_bundle(&route, 1)

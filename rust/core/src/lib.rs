@@ -9,5 +9,6 @@ pub mod atproto;
 pub mod dlp;
 pub mod messaging;
 pub mod relay_auth;
+pub mod relay_client;
 pub mod signal;
 pub mod vault;

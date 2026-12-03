@@ -31,7 +31,7 @@ cargo run -p pulse-desktop
 
 ## Latest Windows checkpoint
 
-Latest Windows MSVC run: 27 workspace tests passed (18 core, 9 app), formatting and workspace build passed. Auth tests exercise the persistent service; the HTTP test verifies route construction but does not make endpoint requests. A Windows/macOS/Linux GitHub Actions workflow is present but has not run on hosted workers. Use a working `protoc` via `PROTOC` for the pinned libsignal SPQR dependency. Build output should go to a temp target directory rather than the repository.
+Latest Windows MSVC run: 27 workspace tests passed (18 core, 9 app), formatting, workspace build, and `git diff --check` passed. HTTP tests exercise registration, login, bundle read/update, OPK claim, logout, and revoked-token rejection. A Windows/macOS/Linux GitHub Actions workflow is present but has not run on hosted workers. Use a working `protoc` via `PROTOC` for the pinned libsignal SPQR dependency. Build output should go to a temp target directory rather than the repository.
 
 ## Files to read first
 
