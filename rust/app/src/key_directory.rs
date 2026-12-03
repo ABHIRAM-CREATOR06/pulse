@@ -280,6 +280,58 @@ impl KeyDirectory {
         }))
     }
 
+    pub fn get_bundle(
+        &self,
+        route_id: &str,
+        device_id: u32,
+    ) -> Result<Option<DeviceBundle>, KeyDirectoryError> {
+        validate_route_id(route_id)?;
+        validate_device_id(device_id)?;
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT identity_key, registration_id,
+                        signed_prekey_id, signed_prekey_public, signed_prekey_signature,
+                        kyber_prekey_id, kyber_prekey_public, kyber_prekey_signature
+                 FROM devices WHERE route_id = ?1 AND device_id = ?2",
+                params![route_id, device_id],
+                |row| {
+                    Ok(DeviceBundle {
+                        identity_key: row.get(0)?,
+                        registration_id: row.get(1)?,
+                        signed_pre_key: SignedKey {
+                            id: row.get(2)?,
+                            public_key: row.get(3)?,
+                            signature: row.get(4)?,
+                        },
+                        kyber_pre_key: SignedKey {
+                            id: row.get(5)?,
+                            public_key: row.get(6)?,
+                            signature: row.get(7)?,
+                        },
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn identity_key(
+        &self,
+        route_id: &str,
+        device_id: u32,
+    ) -> Result<Option<Vec<u8>>, KeyDirectoryError> {
+        validate_route_id(route_id)?;
+        validate_device_id(device_id)?;
+        let connection = self.connection()?;
+        Ok(connection
+            .query_row(
+                "SELECT identity_key FROM devices WHERE route_id = ?1 AND device_id = ?2",
+                params![route_id, device_id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     fn connection(&self) -> Result<Connection, rusqlite::Error> {
         let connection = Connection::open(&self.database_path)?;
         connection.busy_timeout(Duration::from_secs(10))?;

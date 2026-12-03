@@ -142,8 +142,11 @@ impl LocalAccount {
         plaintext: &[u8],
     ) -> Result<EncryptedEnvelope, AccountError> {
         let route = hashed_usid(peer_usid);
-        if route == self.hashed_usid || plaintext.len() > MAX_MESSAGE_BYTES {
+        if route == self.hashed_usid {
             return Err(AccountError::InvalidEnvelope);
+        }
+        if plaintext.len() > MAX_MESSAGE_BYTES {
+            return Err(AccountError::MessageTooLarge);
         }
         let text = std::str::from_utf8(plaintext)
             .map_err(|_| AccountError::InvalidMessageText)?
@@ -283,15 +286,22 @@ impl LocalAccount {
         let transaction = self.vault.begin_signal_transaction()?;
         let index = history_index(&transaction)?;
         let mut messages = Vec::new();
+        let mut actual_bytes = 0usize;
         for id in index.ids {
             let bytes = transaction
                 .load_record(HISTORY_NAMESPACE, &id)?
+                .ok_or(AccountError::InvalidEncryptedState)?;
+            actual_bytes = actual_bytes
+                .checked_add(bytes.len())
                 .ok_or(AccountError::InvalidEncryptedState)?;
             let message: ChatMessage =
                 serde_json::from_slice(&bytes).map_err(|_| AccountError::InvalidEncryptedState)?;
             if message.peer_route == route {
                 messages.push(message);
             }
+        }
+        if actual_bytes != index.encoded_bytes {
+            return Err(AccountError::InvalidEncryptedState);
         }
         transaction.commit()?;
         Ok(messages)
@@ -304,6 +314,7 @@ impl LocalAccount {
         let transaction = self.vault.begin_signal_transaction()?;
         let mut index = history_index(&transaction)?;
         let mut retained = Vec::with_capacity(index.ids.len());
+        let mut total_bytes = 0usize;
         let mut retained_bytes = 0usize;
         for id in index.ids {
             let bytes = transaction
@@ -311,6 +322,9 @@ impl LocalAccount {
                 .ok_or(AccountError::InvalidEncryptedState)?;
             let message: ChatMessage =
                 serde_json::from_slice(&bytes).map_err(|_| AccountError::InvalidEncryptedState)?;
+            total_bytes = total_bytes
+                .checked_add(bytes.len())
+                .ok_or(AccountError::InvalidEncryptedState)?;
             if message.peer_route == route {
                 transaction.delete_record(HISTORY_NAMESPACE, &id)?;
             } else {
@@ -319,6 +333,9 @@ impl LocalAccount {
                     .ok_or(AccountError::InvalidEncryptedState)?;
                 retained.push(id);
             }
+        }
+        if total_bytes != index.encoded_bytes {
+            return Err(AccountError::InvalidEncryptedState);
         }
         index.ids = retained;
         index.encoded_bytes = retained_bytes;
@@ -340,6 +357,7 @@ fn history_index(transaction: &SignalVaultTransaction) -> Result<HistoryIndex, A
                 .map_err(|_| AccountError::InvalidEncryptedState)
         })
         .unwrap_or_else(|| Ok(HistoryIndex::default()))?;
+    let mut unique_ids = std::collections::HashSet::with_capacity(index.ids.len());
     if index.ids.len() > MAX_HISTORY_MESSAGES
         || index.encoded_bytes > MAX_HISTORY_BYTES
         || index.ids.iter().any(|id| {
@@ -347,6 +365,7 @@ fn history_index(transaction: &SignalVaultTransaction) -> Result<HistoryIndex, A
                 || !id
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || !unique_ids.insert(id)
         })
     {
         return Err(AccountError::InvalidEncryptedState);
@@ -422,6 +441,7 @@ fn signal_bundle(bundle: &PublicDeviceBundle) -> Result<PreKeyBundle, AccountErr
         || bundle.signed_pre_key.public_key.len() != 33
         || bundle.signed_pre_key.signature.len() != 64
         || bundle.kyber_pre_key.signature.len() != 64
+        || bundle.one_time_pre_keys.len() > 1
     {
         return Err(AccountError::InvalidContact);
     }
@@ -429,11 +449,20 @@ fn signal_bundle(bundle: &PublicDeviceBundle) -> Result<PreKeyBundle, AccountErr
     let signed_key = PublicKey::deserialize(&bundle.signed_pre_key.public_key)
         .map_err(libsignal_protocol::SignalProtocolError::from)?;
     let kyber_key = kem::PublicKey::deserialize(&bundle.kyber_pre_key.public_key)?;
+    let one_time_pre_key = bundle
+        .one_time_pre_keys
+        .first()
+        .map(|prekey| {
+            PublicKey::deserialize(&prekey.public_key)
+                .map(|key| (prekey.id.into(), key))
+                .map_err(libsignal_protocol::SignalProtocolError::from)
+        })
+        .transpose()?;
     let device = DeviceId::new(bundle.device_id as u8).map_err(|_| AccountError::InvalidContact)?;
     Ok(PreKeyBundle::new(
         bundle.registration_id,
         device,
-        None,
+        one_time_pre_key,
         bundle.signed_pre_key.id.into(),
         signed_key,
         bundle.signed_pre_key.signature.clone(),
@@ -519,9 +548,11 @@ mod tests {
         let mut alice = account(root.path(), &alice_usid, 0x31);
         let mut bob = account(root.path(), &bob_usid, 0x42);
         trust_each_other(&alice, &bob);
+        let mut bob_claimed_bundle = bob.public_bundle().clone();
+        bob_claimed_bundle.one_time_pre_keys.truncate(1);
 
         alice
-            .initiate_session(&bob_usid, bob.public_bundle())
+            .initiate_session(&bob_usid, &bob_claimed_bundle)
             .expect("start a trusted post-quantum session");
         let first = alice
             .encrypt_for(&bob_usid, 1, b"encrypted hello")
@@ -594,24 +625,26 @@ mod tests {
             Err(AccountError::UnverifiedContact)
         ));
         trust_each_other(&alice, &bob);
-        let mut bad_bundle = bob.public_bundle().clone();
+        let mut claimed_bundle = bob.public_bundle().clone();
+        claimed_bundle.one_time_pre_keys.truncate(1);
+        let mut bad_bundle = claimed_bundle.clone();
         bad_bundle.signed_pre_key.signature[0] ^= 1;
         assert!(alice.initiate_session(&bob_usid, &bad_bundle).is_err());
-        let mut bad_kyber_bundle = bob.public_bundle().clone();
+        let mut bad_kyber_bundle = claimed_bundle.clone();
         bad_kyber_bundle.kyber_pre_key.signature[0] ^= 1;
         assert!(
             alice
                 .initiate_session(&bob_usid, &bad_kyber_bundle)
                 .is_err()
         );
-        let mut unsupported_bundle = bob.public_bundle().clone();
+        let mut unsupported_bundle = claimed_bundle.clone();
         unsupported_bundle.version = 2;
         assert!(matches!(
             alice.initiate_session(&bob_usid, &unsupported_bundle),
             Err(AccountError::InvalidContact)
         ));
         alice
-            .initiate_session(&bob_usid, bob.public_bundle())
+            .initiate_session(&bob_usid, &claimed_bundle)
             .expect("valid trusted signed bundle succeeds");
     }
 }

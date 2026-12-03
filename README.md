@@ -19,11 +19,11 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 
 - Native desktop shell built with eframe and egui.
 - Local encrypted account creation and restore, plus an encrypted verified-contact list. Contact trust requires the user to confirm the complete safety number through a separate trusted channel.
-- Experimental manual message exchange: share a versioned signed public bundle without OPKs, verify its identity, establish a post-quantum session, scan text with DLP, then copy/paste encrypted envelopes. No automated relay transport or message history is available.
+- Experimental manual message exchange: share a versioned signed public bundle without OPKs, verify its identity, establish a post-quantum session, scan text with DLP, then copy/paste encrypted envelopes. Local history is encrypted in the account vault; there is no automated relay transport.
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.
 - Session opt-in, read-only AT Protocol handle resolution. A result is a public DID hint, not a trusted messaging identity; the resolver sees the requested public handle and the client's IP address.
 - Loopback relay shell with `GET /healthz` on `127.0.0.1:3000`.
-- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; a SQLite relay key directory with single-use atomic pre-key claims; and core APIs for trusted post-quantum session setup plus encrypted versioned envelopes. Windows tests exercise two-peer message exchange across vault reopen. Network transport is not implemented; manual envelope copy/paste is experimental and no cross-platform security claim is made.
+- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; a SQLite relay key directory with single-use atomic pre-key claims; and core APIs for trusted post-quantum session setup plus encrypted versioned envelopes and local history. Windows tests exercise two-peer message exchange across vault reopen. Network transport is not implemented; manual envelope copy/paste is experimental and no cross-platform security claim is made.
 
 ## Build and run
 

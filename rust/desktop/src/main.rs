@@ -164,6 +164,12 @@ impl eframe::App for PulseDesktop {
             self.account_task = None;
             match result {
                 Ok(account) => {
+                    self.chat_history.clear();
+                    self.chat_history_route = None;
+                    self.chat_draft.clear();
+                    self.chat_scan = None;
+                    self.chat_outgoing_json = None;
+                    self.chat_incoming_plaintext = None;
                     match account.verified_contacts() {
                         Ok(contacts) => {
                             self.contacts = contacts;
@@ -582,7 +588,7 @@ impl PulseDesktop {
 
     fn show_chats(&mut self, ui: &mut egui::Ui) {
         ui.heading("Chats");
-        ui.label("Experimental local encrypted-envelope exchange. No network relay or chat history is connected; messages must be transferred manually.");
+        ui.label("Experimental manual exchange. Envelopes are encrypted locally; local history is encrypted at rest. No relay is connected.");
         let Some(account) = self.account.as_ref() else {
             ui.add_space(10.0);
             ui.colored_label(
@@ -649,11 +655,14 @@ impl PulseDesktop {
                 }
             });
         if selected != selected_route {
+            self.chat_history.clear();
             self.chat_scan = None;
             self.chat_scan_draft = None;
             self.chat_scan_config = None;
+            self.chat_draft.clear();
             self.chat_outgoing_json = None;
             self.chat_incoming_plaintext = None;
+            self.chat_incoming_json.clear();
         }
         self.chat_contact_route = Some(selected.clone());
         let Some(contact) = self
@@ -664,10 +673,53 @@ impl PulseDesktop {
         else {
             return;
         };
+        if self.chat_history_route.as_deref() != Some(selected.as_str()) {
+            match account.conversation(&contact.usid) {
+                Ok(history) => {
+                    self.chat_history = history;
+                    self.chat_history_route = Some(selected.clone());
+                    self.chat_error = None;
+                }
+                Err(error) => self.chat_error = Some(error.to_string()),
+            }
+        }
         ui.label(format!(
             "Messages to {} are encrypted locally before you copy the envelope.",
             contact.alias
         ));
+
+        ui.heading("Conversation history");
+        if self.chat_history.is_empty() {
+            ui.label("No local messages yet.");
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for message in &self.chat_history {
+                        let direction = match message.direction {
+                            MessageDirection::Outgoing => "You",
+                            MessageDirection::Incoming => &contact.alias,
+                        };
+                        ui.group(|ui| {
+                            ui.strong(direction);
+                            ui.label(&message.text);
+                        });
+                    }
+                });
+            if ui
+                .button("Clear this conversation's local history")
+                .clicked()
+            {
+                match account.clear_conversation_history(&contact.usid) {
+                    Ok(()) => {
+                        self.chat_history.clear();
+                        self.chat_incoming_plaintext = None;
+                        self.chat_error = None;
+                    }
+                    Err(error) => self.chat_error = Some(error.to_string()),
+                }
+            }
+        }
 
         ui.add_space(10.0);
         ui.heading("Compose");
@@ -770,7 +822,13 @@ impl PulseDesktop {
             match result {
                 Ok(json) => {
                     self.chat_outgoing_json = Some(json);
-                    self.chat_error = None;
+                    match account.conversation(&contact.usid) {
+                        Ok(history) => self.chat_history = history,
+                        Err(error) => self.chat_error = Some(error.to_string()),
+                    }
+                    if self.chat_history_route.as_deref() == Some(selected.as_str()) {
+                        self.chat_error = None;
+                    }
                 }
                 Err(error) => self.chat_error = Some(error),
             }
@@ -814,7 +872,13 @@ impl PulseDesktop {
             match result {
                 Ok(plaintext) => {
                     self.chat_incoming_plaintext = Some(plaintext);
-                    self.chat_error = None;
+                    match account.conversation(&contact.usid) {
+                        Ok(history) => self.chat_history = history,
+                        Err(error) => self.chat_error = Some(error.to_string()),
+                    }
+                    if self.chat_history_route.as_deref() == Some(selected.as_str()) {
+                        self.chat_error = None;
+                    }
                 }
                 Err(error) => self.chat_error = Some(error),
             }

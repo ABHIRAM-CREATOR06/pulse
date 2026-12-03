@@ -8,5 +8,6 @@ pub mod addressing;
 pub mod atproto;
 pub mod dlp;
 pub mod messaging;
+pub mod relay_auth;
 pub mod signal;
 pub mod vault;

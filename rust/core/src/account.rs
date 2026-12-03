@@ -10,7 +10,7 @@ use libsignal_protocol::{
     KyberPreKeyRecord, KyberPreKeyStore, PreKeyId, PreKeyRecord, PreKeyStore, SignedPreKeyId,
     SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem,
 };
-use libsignal_protocol::{IdentityKey, ProtocolAddress};
+use libsignal_protocol::{IdentityKey, ProtocolAddress, PublicKey};
 use rand::{
     RngCore, SeedableRng, TryRngCore,
     rngs::{OsRng, StdRng},
@@ -61,6 +61,8 @@ pub enum AccountError {
     Clock,
     #[error("the operating system random number generator failed")]
     Random,
+    #[error("relay challenge could not be signed: {0}")]
+    RelayAuth(#[from] crate::relay_auth::RelayAuthError),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -168,6 +170,36 @@ impl LocalAccount {
 
     pub fn public_bundle(&self) -> &PublicDeviceBundle {
         &self.public_bundle
+    }
+
+    /// Signs a relay-issued challenge with this account's libsignal identity.
+    /// The relay must still enforce challenge expiry and single-use semantics.
+    pub fn sign_relay_challenge(
+        &self,
+        challenge: &[u8; 32],
+        expires_at_unix_ms: u64,
+    ) -> Result<Vec<u8>, AccountError> {
+        let transaction = self.vault.begin_signal_transaction()?;
+        let stores = transaction.stores();
+        let identity = futures_executor::block_on(stores.identities.get_identity_key_pair())?;
+        drop(stores);
+        transaction.commit()?;
+
+        let mut seed = Zeroizing::new([0u8; 32]);
+        let mut os_rng = OsRng;
+        os_rng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| AccountError::Random)?;
+        let mut rng = StdRng::from_seed(*seed);
+        seed.zeroize();
+        Ok(crate::relay_auth::sign_auth_challenge(
+            &identity,
+            &self.hashed_usid,
+            DEVICE_ID,
+            challenge,
+            expires_at_unix_ms,
+            &mut rng,
+        )?)
     }
 
     pub fn database_path(&self) -> &Path {
@@ -423,6 +455,48 @@ pub(crate) fn load_public_bundle(
     })?;
     drop(stores);
     Ok(bundle)
+}
+
+/// Validates public key encodings and identity signatures before a bundle is
+/// accepted into the relay directory.
+pub fn validate_public_device_bundle(bundle: &PublicDeviceBundle) -> Result<(), AccountError> {
+    if bundle.version != PUBLIC_BUNDLE_VERSION
+        || !(1..=127).contains(&bundle.device_id)
+        || !(1..=0x3fff).contains(&bundle.registration_id)
+        || bundle.signed_pre_key.id > 0x00ff_ffff
+        || bundle.kyber_pre_key.id > 0x00ff_ffff
+        || bundle.one_time_pre_keys.len() > 1000
+    {
+        return Err(AccountError::InvalidContact);
+    }
+    validate_usid(&bundle.hashed_usid).map_err(|_| AccountError::InvalidContact)?;
+
+    let identity = IdentityKey::decode(&bundle.identity_key)?;
+    PublicKey::deserialize(&bundle.signed_pre_key.public_key)
+        .map_err(|_| AccountError::InvalidContact)?;
+    kem::PublicKey::deserialize(&bundle.kyber_pre_key.public_key)?;
+    if bundle.signed_pre_key.signature.len() != 64
+        || bundle.kyber_pre_key.signature.len() != 64
+        || !identity.public_key().verify_signature(
+            &bundle.signed_pre_key.public_key,
+            &bundle.signed_pre_key.signature,
+        )
+        || !identity.public_key().verify_signature(
+            &bundle.kyber_pre_key.public_key,
+            &bundle.kyber_pre_key.signature,
+        )
+    {
+        return Err(AccountError::InvalidContact);
+    }
+
+    let mut ids = std::collections::HashSet::with_capacity(bundle.one_time_pre_keys.len());
+    for prekey in &bundle.one_time_pre_keys {
+        if prekey.id > 0x00ff_ffff || !ids.insert(prekey.id) {
+            return Err(AccountError::InvalidContact);
+        }
+        PublicKey::deserialize(&prekey.public_key).map_err(|_| AccountError::InvalidContact)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_usid(usid: &str) -> Result<(), AccountError> {

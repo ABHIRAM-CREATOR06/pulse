@@ -8,7 +8,7 @@
 - The AT Protocol page sends the public handle to a fixed XRPC resolver after the user enables lookup. It shows only a DID hint; it does not fetch a DID document, verify the handle bidirectionally, link a Pulse ID, or publish records.
 - The server binds to `127.0.0.1:3000` by default and serves only `GET /healthz`.
 - `PULSE_BIND_ADDR` changes the listener address.
-- The core has persistent libsignal sessions, local accounts, verified contact storage, and local encrypted-envelope APIs. Session setup requires an already verified contact and validates signed EC/Kyber pre-keys. The desktop exports a public bundle with OPKs omitted, imports peer bundles, supports manual session setup, scans text with DLP, and encrypts/decrypts envelopes for copy/paste. It has no automated relay transport or message history. There is no authenticated relay account, file transfer, AT Protocol key discovery, or record publishing.
+- The core has persistent libsignal sessions, local accounts, verified contact storage, encrypted message history, and local encrypted-envelope APIs. Session setup requires an already verified contact and validates signed EC/Kyber pre-keys. The desktop exports a public bundle with OPKs omitted, imports peer bundles, supports manual session setup, scans text with DLP, and encrypts/decrypts envelopes for copy/paste. Local history is capped and can be cleared per conversation. A domain-separated XEdDSA proof binds relay authentication to route, device, nonce, and expiry; replay-safe challenge storage and the HTTP token lifecycle are not implemented. There is no automated relay transport, file transfer, AT Protocol key discovery, or record publishing.
 - Do not present the health endpoint as proof that messaging is ready.
 
 ## Commands
@@ -31,7 +31,7 @@ cargo run -p pulse-desktop
 
 ## Latest Windows checkpoint
 
-`cargo test --workspace --locked --offline` passed 19 tests (16 core, 3 app), and `cargo build --workspace --locked --offline` passed after the local messaging adapter was added. Formatting and `git diff --check` also passed. Use a working `protoc` via `PROTOC` for the pinned libsignal SPQR dependency. Build output should go to a temp target directory rather than the repository.
+`cargo test --workspace --locked --offline` passed 21 tests (18 core, 3 app), and `cargo build --workspace --locked --offline` passed after adding the relay-auth proof. Formatting passed. A Windows/macOS/Linux GitHub Actions workflow is present but has not run on hosted workers. Use a working `protoc` via `PROTOC` for the pinned libsignal SPQR dependency. Build output should go to a temp target directory rather than the repository.
 
 ## Files to read first
 
