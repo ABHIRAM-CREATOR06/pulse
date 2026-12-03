@@ -1,0 +1,81 @@
+# Halonyx source behavior inventory (legacy reference)
+
+This file documents the prior JavaScript implementation. It is not the normative Pulse protocol. Pulse intentionally changes its cryptographic protocol, message framing, account model, and relay contract; see [REVISED_PLAN.md](REVISED_PLAN.md) and [the Pulse protocol draft](rust/PROTOCOL.md). Behavior-only areas such as DLP, Markdown sanitizing, reactions, history, and envelope semantics remain candidates for retention and still require implementation and verification.
+
+Source inspected: sibling `Halonyx` repository, JavaScript implementation and `tests/rest_*.test.js`; the JS source is normative. This is an inventory, not a claim that the Rust port exists. Exact error contracts below are the literal JSON errors in `backend/server.js`; success is HTTP 200 unless a test below says otherwise. Express/JSON parser errors may return framework-generated bodies.
+
+## Identity, authentication, and limits
+
+- USID input is canonicalized to lowercase SHA-256 hex (`hashedUsid`, 64 characters) for server identity. Legacy raw USID input is accepted by lookup routes and hashed where needed. Optional `0x` prefixes and case are normalized in contact/key lookups as described per route.
+- JWT payload is `{ userId: number, hashedUsid: string }`, signed with `JWT_SECRET` or a generated secret persisted in `<DB_DIR>/.jwt_secret`. Calls to `jwt.sign` provide no `expiresIn`; tokens have no expiry. Authentication expects `Authorization: Bearer <token>`; errors: `401 {"error":"No token"}` or `401 {"error":"Invalid token"}`.
+- Signup limit: 5 requests per IP in a 5-minute window. Key upload and replenish share 10 requests per IP per 5-minute window; limit body is `{ "error": "Too many key uploads from this IP, please try again later" }`.
+- WebSocket heartbeat: app ping/pong and server WebSocket ping every 25 seconds. Mailbox TTL is 7 days; default cap is 200 per recipient (`MAILBOX_CAP`). No mailbox batching.
+- `PORT` defaults to 3000. `HALONYX_DB_DIR` overrides the DB directory (default `backend/db`). `JWT_SECRET` overrides persistent secret. `MAILBOX_CAP` overrides recipient cap. Email uses `GMAIL_USER` and `GMAIL_PASS`. UDP bridge listens on 127.0.0.1:9000 only when run as main module; code currently uses the literal bridge token `INTERNAL_UDP_SECRET` on both sides (there is no environment variable for it).
+
+## REST API
+
+All request bodies are JSON. Authenticated routes use the Bearer token above. Signup and key-upload throttles respond with HTTP 429 and the configured limit JSON body.
+
+| Method and path | Request | Success response | Errors / statuses |
+| --- | --- | --- | --- |
+| `POST /signup` | `{name,email,publicKey?}` | `200 {message:"Account created",usid:<64-hex>,token}`; existing email updates name and returns `{message:"Identity re-verified",usid,token}` preserving identity | `400 Name is required`; `400 Valid email is required`; `500 Identity DB lookup failed`, `Identity update failed`, or `Identity creation failed`; signup rate limit as above |
+| `POST /connect` | `{usid?}` or `{email?}` | `200 {message:"Connected successfully",usid,name,email,token}` | `400 USID or valid Email is required to connect`; `404 Identity not found. Please sign up first.`; `500 Identity DB lookup failed` |
+| `GET /profile/:hashedUsid` | no body; auth | self or contact: `200 {usid,name,bio}` | `400 Invalid USID`; `401 No token` / `Invalid token`; non-contact or absent profile: `404 Profile not found`; `500 Profile lookup failed` / `Profile access check failed` |
+| `PUT /profile` | `{bio:string}` | `200 {bio:<trimmed>}` | `400 Bio must be text up to 280 characters`; `401`; `404 Profile not found`; `500 Profile update failed` |
+| `POST /add-contact` | `{usid}` (canonical hash or legacy raw) | `200 {message,name,refreshed}`; first add says `Contact <name> added successfully`, refresh says `Contact <name> refreshed` | `400 USID is required`; `400 You cannot add yourself as a contact`; `404 USID not found in identity registry`; `400 Failed to add contact. Please try again.`; `500 Database error` / `Failed to process duplicate contact`; `401` |
+| `GET /contacts` | none; auth | `200 [<hashedUsid>, ...]` for caller | `401`; `500 {error:"DB error"}` |
+| `DELETE /contacts` | `{usid:<already canonical hashedUsid>}`; auth | `200 {message:"Contact removed"}` | `400 USID is required`; `401`; `404 Contact not found`; `500 DB error` |
+| `POST /cleanup-duplicates` | empty body; auth | Empty: `{message:"No contacts to clean up",duplicatesRemoved:0,contactsKept:0}`. No duplicates: `{message:"No duplicates found",duplicatesRemoved:0,contactsKept:<n>}`. Removed: `{message:"Cleaned up <n> duplicate contact(s)",duplicatesRemoved:<n>,contactsKept:<n>}` | `401`; `500 Database error` or `Failed to clean up duplicates` |
+| `POST /cleanup-all-duplicates` | empty body; any valid user token; auth | Empty: `{message:"No contacts to clean up",totalDuplicatesRemoved:0,usersAffected:0}`. No duplicates: `{message:"No duplicates found",totalDuplicatesRemoved:0,usersAffected:0}`. Removed: `{message:"Cleaned up <n> duplicate contact(s) across <n> user(s)",totalDuplicatesRemoved:<n>,usersAffected:<n>}` | `401`; `500 Database error` or `Failed to clean up duplicates` |
+| `POST /keys/upload` | `{bundle:<JSON value>}`; auth | `200 {message:"Key bundle stored"}` (upsert for caller) | `400 Missing bundle`; `401`; `500 Failed to store key bundle`; shared key rate limit |
+| `POST /keys/replenish` | `{preKeys:[]}`; auth | `200 {message:"Pre-keys replenished",count:<total bundle preKeys length>}`; appends input entries | `400 Missing preKeys array`; `401`; missing bundle `404 Key bundle not found`; malformed stored JSON `500 Failed to parse key bundle`; update `500 Failed to update key bundle`; shared key rate limit |
+| `GET /keys/:hashedUsid` | none; public | `200 {bundle,opk}` where `opk` is first pre-key removed from stored bundle, or `null` | `404 Key bundle not found`; malformed stored JSON `500 Failed to parse key bundle`. Lookup accepts canonical, `0x`/case normalized, or raw ID hashed. |
+| `GET /public-key/:hashedUsid` | none; auth | `200 {publicKey,source:"bundle"|"users"}`; full bundle preferred, users table fallback | `401`; no key `404 Public key not found` or `404 No real public key registered yet`; malformed fallback `500 Failed to parse key bundle` |
+| `POST /update-pubkey` | `{publicKey:string}`; auth | `200 {message:"Public key updated"}` or `{message:"Public key stored"}` if app user row absent | `400 Invalid publicKey` (minimum length 10); `401`; `500 DB update failed` / `DB insert failed` |
+
+The REST executable contracts are the `tests/rest_*.test.js` cases. Tests also pin authentication failures, malformed request JSON, duplicate behavior, OPK consumption, key rate limiting, contact privacy, and test DB isolation; see `PORT_MAP.md`.
+
+## WebSocket wire frames
+
+Frames are UTF-8 JSON text. The relay is metadata-only and must not accept plaintext message content.
+
+| Direction / type | Fields and behavior |
+| --- | --- |
+| client → relay `ping` | `{type:"ping"}`; response `{type:"pong",timestamp:<epoch ms>}` |
+| either `pong` | `{type:"pong"}`; marks socket alive; no app response |
+| client → relay `register` | Browser sends `{type:"register",token,usid}`; server authenticates only `token` and ignores the extra `usid`. Invalid/missing token returns `{type:"error",message:"Authentication token required"}` or `Authentication failed: invalid token`; verified but unregistered identity returns `Identity not verified`. Success returns `{type:"registered",success:true}`. Reconnect supersedes prior socket; closing stale socket must preserve replacement. Flush selects rows newer than 7 days in ascending timestamp order, then deletes all recipient rows; expired rows are therefore removed too. |
+| client → relay `message` | `{type:"message",to,encrypted}`. `content` is forbidden (`Plaintext content is not permitted`); missing `encrypted` returns `Only encrypted messages are permitted`. Online recipient receives `{type:"message",from:<canonical sender hash>,encrypted,timestamp:<ISO>}`. Offline success returns `{type:"queued",recipient:to,message:"Recipient offline — message queued"}`. Errors: `Mailbox store check failed`, `Recipient mailbox is full (cap reached)`, `Mailbox store failed`. Self messages are dropped. |
+| client → relay `x3dh_init` | `{type:"x3dh_init",to,sessionId,senderIdentityPublic,senderSigningPublic,senderSpkPublic,senderSpkSignature,ephemeralPublic,ratchetPublic,opkId}`. Binary key/signature values are standard Base64 strings; `opkId` is an integer when the recipient OPK is used, otherwise `null`. Relay adds canonical `from`, forwards to online peer or persists as mailbox event. No acknowledgement is defined. Unlike `message`, offline X3DH queueing currently has no per-recipient cap check; TTL cleanup happens during registration and normal message queueing. |
+| client → relay / relay → client `message` | `encrypted:{header:{dhPublicKeyBytes:<base64 32-byte X25519 public key>,iv:<base64 12 bytes>},ciphertext:<base64 AES-GCM ciphertext||16-byte tag>}`. Sender does not send a ratchet message counter or previous-chain length. The relay wraps it with sender `from` and ISO `timestamp` on delivery; offline flush reparses and rewraps stored content. |
+| client → relay `emergency_broadcast` | Registered user only; optional `content` string (defaults to fixed emergency text, truncates to 200 chars). Rate: 1 per 60s/user; after 3 violations 5-minute ban. Unregistered/cooldown error messages: `Not registered — cannot send emergency`, `Emergency cooldown active — please wait before sending another`. Relayed UDP frame to clients is `{type:"emergency_broadcast",content,from,timestamp}`. |
+| relay → client `error` | `{type:"error",message}` for the above cases. |
+
+UDP ingress accepts JSON `{content,from?,token:"INTERNAL_UDP_SECRET"}` only: max packet 512 bytes; content nonempty and ≤200 characters; one packet / source IP / 30s, five violations cause a 5-minute ban; global maximum 5/minute. It broadcasts only to currently connected clients. Note: the source binds 127.0.0.1 but sends to hostname `localhost`; preserve/verify actual platform behavior during relay phase.
+
+## Cryptographic and serialized formats
+
+- WebCrypto X25519 DH keys are non-exportable `CryptoKey` objects locally; Ed25519 is a distinct signing key and signs the signed-pre-key public bytes. X3DH concatenates DH1 `IKa×SPKb`, DH2 `EKa×IKb`, DH3 `EKa×SPKb`, plus DH4 `EKa×OPKb` when an OPK exists. HKDF-SHA-256 uses a 32-byte zero salt, info UTF-8 `HalonyxX3DH`, output 32 bytes.
+- Double Ratchet HKDF info is `HalonyxRatchet`. Chain KDF is HMAC-SHA-256 with constant one-byte labels: `0x01` message key, `0x02` next chain key. AES-256-GCM uses a random 12-byte IV; WebCrypto output is ciphertext followed by the 16-byte authentication tag. Ratchet encrypt result object is `{header:{dhPublicKeyBytes:Uint8Array,iv:Uint8Array},ciphertext:Uint8Array}`; there is no additional binary prefix/header. JSON transport encoding is determined by the browser app's byte-to-base64 helpers and must be checked against `signal_protocol.js` when implementing the client. Persisted ratchet state has `version:3` with root/send/receive chain keys, DH public/private CryptoKey, last peer key and pending remote key. `skippedKeys` exists but is never consumed by decrypt; out-of-order decryption is not implemented in this code.
+- Identity marker/key persistence format and validation behavior reside in `protocol/idb_key_store.js`; preserve version 1 marker and scoped key stores. Malformed/unsupported saved state must fail closed; explicit confirmation is required for legacy unscoped key adoption.
+- Safety number source of truth in `protocol/signal_protocol.js`: sort the two X25519 identity public byte arrays lexicographically, concatenate, HKDF-SHA-256 (32 zero salt, info `HalonyxSafetyNumber`) for 30 bytes. For group index `i` in 0..11, read four bytes at offsets `(2*i+j) mod 30` as a rolling big-endian 32-bit value, take `abs(value mod 100000)`, zero-pad to five digits; display as four lines of three groups. The frontend's separate P-256 helper is stale and is not the X3DH/session protocol helper. README's P-256/SHA-256 description is wrong.
+- Envelope v1: message `{v:1,id?:32 lowercase hex,ts:string≤64,body:string≤10000,fmt?:"md",replyTo?:{id:string 1..64,snippet:string≤200,senderHash:string≤64},group?:{id:string 1..64,name?:string≤100,action?:string,members?:string[]}}`; parser requires `ts` and `body`. Reaction `{v:1,type:"reaction",target:32 lowercase hex,emoji:string≤16|null}`. No other `type` accepted. Creation limits group ID/name/action/member count to 64/100/32/100; validation is less restrictive on action/member values. Replies and group metadata are inside the encrypted envelope; groups use pairwise fan-out and relay has no group state.
+- Encrypted history local-storage item v2: `{v:2,enc:<base64 AES-GCM ciphertext+tag>,iv:<base64 12-byte IV>}`. Decrypted plaintext JSON is `{__halonyxHistory:2,history,reactionStates}`. Writes debounce 250ms and serialize; active-identity binding is implemented in `frontend/js/app.js`. Legacy plaintext shapes still parse and are migrated by app logic.
+- Reaction reduction is conversation-scoped; supports allowed emoji list, per-sender and total pending-event bounds, expiration, and ordered application when the target message arrives. Exact constants are in `frontend/js/reactions.js`.
+
+## Database layout and startup
+
+All three SQLite files are opened only by `backend/db/connection.js` with `journal_mode=WAL`, `synchronous=FULL`, `busy_timeout=5000`. `backend/server.js` applies schemas and migration `001_profile_bio.sql` only if the bio column is absent. Files:
+
+- `app.db`: `users(id INTEGER PRIMARY KEY AUTOINCREMENT, hashed_usid TEXT NOT NULL UNIQUE, public_key_bundle TEXT)`; `contacts(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,contact_hashed_usid TEXT NOT NULL, UNIQUE(user_id,contact_hashed_usid), FOREIGN KEY user_id→users.id)`; `mailbox(id INTEGER PRIMARY KEY AUTOINCREMENT,recipient_hashed_usid TEXT NOT NULL,sender_hashed_usid TEXT NOT NULL,content TEXT NOT NULL,timestamp DATETIME DEFAULT CURRENT_TIMESTAMP)`, indexes on recipient and timestamp.
+- `identity.db`: `users_metadata(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,hashed_usid TEXT NOT NULL UNIQUE,created_at DATETIME DEFAULT CURRENT_TIMESTAMP,bio TEXT NOT NULL DEFAULT '')`; `server_config(key TEXT PRIMARY KEY,value TEXT NOT NULL)`.
+- `keys.db`: `key_bundles(hashed_usid TEXT PRIMARY KEY,bundle TEXT NOT NULL,updated_at INTEGER NOT NULL)`.
+- Backups must include WAL/SHM files or checkpoint first. Test harness uses temporary DB directory and verifies real database files are unchanged.
+
+## Source discrepancies / unresolved inventory notes
+
+- `protocol/README.md` claims safety numbers use P-256/SHA-256, while code uses sorted X25519 identity keys and HKDF (above).
+- `protocol/double_ratchet.js` contains a skipped-key map but does not use it to support out-of-order messages; README claims are not authoritative.
+- `specification_docs/security_docs/datathreat.md` has 25 threats, T-01 through T-25 (confirmed against both detail headings and summary matrix). Current open/partial items include signup email enumeration (T-06), input validation (T-07), WebSocket connection limits and mailbox-bypass concerns (T-05), local key protection (T-10), public-key verification (T-15), transfer IP leakage (T-16), WebSocket origin validation (T-19), safety-number trust anchor (T-20), and audit integrity (T-13); reconcile individual mitigations with source before Phase 7.
+- `specification_docs/benchmark/benchmark.md` is superseded; use `benchmark-guide.md`.
+- JS `envelope.normalizeMessage` includes a plaintext/legacy fallback for local history. This is not a relay wire format and the new relay/client must retain the hard requirement to reject plaintext fallback on network paths.
+- No portable key backup or account-deletion cleanup exists. WebCrypto non-exportable key behavior has no direct Rust equivalent; document the Rust storage boundary in the port.

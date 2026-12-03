@@ -1,0 +1,8 @@
+//! Shared, platform-independent behavior for Pulse clients.
+//!
+//! This crate must run on the message plaintext before encryption. It is not
+//! used by the relay and must never be used to log message content.
+
+pub mod atproto;
+pub mod dlp;
+pub mod signal;
