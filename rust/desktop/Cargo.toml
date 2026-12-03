@@ -7,5 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 eframe.workspace = true
+hex = "0.4.3"
 pulse-core = { path = "../core" }
 serde.workspace = true

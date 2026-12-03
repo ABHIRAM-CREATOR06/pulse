@@ -53,7 +53,7 @@ These are feasibility observations, not a security review or production readines
 - Tamper/replay rejection through the adapter: **passed** on Windows.
 - Fingerprint comparison and explicit trust/replacement behavior: **passed** in local tests.
 - SPQR-backed session state persistence: **passed** across vault close/reopen on Windows.
-- Workspace checkpoint: **16 tests passed** (13 core, 3 app) and workspace build passed on Windows MSVC.
+- Latest core checkpoint after adding the local messaging adapter: **16 pulse-core tests passed**. Rerun the full workspace test/build for the current tree.
 - Linux/macOS/Windows build matrix: **not passed**.
 - License/API risk: source and license identified; distribution counsel review **open**.
 

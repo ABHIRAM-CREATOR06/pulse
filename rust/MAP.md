@@ -13,13 +13,13 @@ Build the Rust Pulse server and client from the Phase 0 Halonyx behavior invento
 | Cryptographic adapter and stores | in progress | Pinned libsignal adapter, encrypted SQLite/keyring vault, UUIDv8 route mapping, and explicit libsignal safety-number verification are implemented. Windows tests prove mapped-address exchange and ratchet recovery across reopen. Cross-platform and corruption gates remain. |
 | Relay key directory | in progress | SQLite bundle storage and single-use atomic OPK claims are implemented and concurrency-tested; no HTTP route until account authentication is specified. |
 | AT Protocol identity/discovery | in progress | Session opt-in handle-to-DID lookup exists. It does not validate a DID document, link an account, fetch keys, or publish records. |
-| Shared client core | in progress | DLP scanner and custom rules are implemented; DLP settings persist. Read-only ATProto handle resolution is in `pulse-core::atproto`. |
-| Native desktop client | in progress | Chats, Data protection, AT Protocol lookup, account setup, and Settings pages. Local account create/open/activate uses the encrypted vault; messaging and peer verification UI remain open. |
+| Shared client core | in progress | DLP scanner and custom rules are implemented; DLP settings persist. Read-only ATProto handle resolution is in `pulse-core::atproto`. Local accounts persist verified contacts and trust only exact libsignal safety-number matches. |
+| Native desktop client | in progress | Chats, Data protection, AT Protocol lookup, local account setup, verified contacts, and Settings pages. Contact trust requires out-of-band comparison; relay discovery and messaging remain open. |
 | Benchmark commands | open | Preserve the original CLI entry points after the application contract is defined. |
 
 ## Accepted decisions
 
-See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpoint; the crypto vault and relay key directory are not connected to network routes. The desktop does not support account creation or messaging and no end-to-end security claim is made.
+See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpoint; the crypto vault and relay key directory are not connected to network routes. The desktop supports local accounts and verified contacts, but not chat delivery. No end-to-end security claim is made.
 
 ## Next work
 
@@ -30,4 +30,4 @@ See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpo
 
 ## Checkpoint
 
-Desktop milestone remains incomplete. The latest Windows MSVC checkpoint passed all 16 workspace tests and the workspace build. The core tests cover durable local account creation, a signed Kyber bundle and 100 OPKs, two-peer post-quantum messaging across vault reopen, explicit identity trust, route mapping, and encrypted persistence. Three relay key-directory tests cover atomic OPK claiming and consumed-key rejection. Message routes remain disabled; authenticated relay endpoints, peer verification UI, corrupt-state recovery, macOS/Linux validation, and ATProto write authorization remain open.
+Desktop milestone remains incomplete. The latest Windows MSVC checkpoint passed all 19 workspace tests (16 core, 3 app) and the workspace build. Core messaging APIs now establish sessions only for verified contacts, validate signed EC and Kyber keys with libsignal, and commit ratchets before exposing encrypted envelopes or decrypted plaintext. Tests cover ciphertext tamper/replay rejection, both directions, and continuation after vault reopen. Relay key-directory tests cover atomic OPK claiming and consumed-key rejection. Message routes remain disabled; authenticated relay endpoints, corrupt-state recovery, macOS/Linux validation, and ATProto write authorization remain open.

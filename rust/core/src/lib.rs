@@ -7,5 +7,6 @@ pub mod account;
 pub mod addressing;
 pub mod atproto;
 pub mod dlp;
+pub mod messaging;
 pub mod signal;
 pub mod vault;

@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** Pulse is not ready for messaging. The current desktop app is a local DLP preview with an optional, read-only AT Protocol handle lookup. Encrypted account storage and the libsignal adapter are implemented in the Rust core and exercised by tests, but account setup, contacts, relay messaging, and file transfer are not connected to the desktop app.
+> **Development status:** Pulse is not ready for messaging. The desktop supports local account setup and saving a contact after an out-of-band libsignal safety-number comparison. Encrypted account storage and the libsignal adapter are exercised by tests, but peer discovery, authenticated relay registration, message delivery, and file transfer are not connected.
 
 ## What is Pulse?
 
@@ -18,10 +18,11 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 ## Available in this build
 
 - Native desktop shell built with eframe and egui.
+- Local encrypted account creation and restore, plus an encrypted verified-contact list. Contact trust requires the user to confirm the complete safety number through a separate trusted channel.
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.
 - Session opt-in, read-only AT Protocol handle resolution. A result is a public DID hint, not a trusted messaging identity; the resolver sees the requested public handle and the client's IP address.
 - Loopback relay shell with `GET /healthz` on `127.0.0.1:3000`.
-- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; and a SQLite relay key directory with single-use atomic pre-key claims. Windows tests exercise these pieces and a two-peer post-quantum session across store reopen. They are not wired into the desktop messaging flow or exposed through authenticated relay routes.
+- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; a SQLite relay key directory with single-use atomic pre-key claims; and core APIs for trusted post-quantum session setup plus encrypted versioned envelopes. Windows tests exercise two-peer message exchange across vault reopen. The messaging APIs are not connected to desktop chat or authenticated relay routes, so users cannot send or receive application messages yet.
 
 ## Build and run
 
@@ -59,7 +60,7 @@ The server can bind to another address with `PULSE_BIND_ADDR`. Keep it on loopba
 
 ## Security gates before messaging
 
-Message routes stay disabled until Pulse has a reviewed wire contract and completes the remaining recovery and failure gates. The Windows harness proves encrypted persistent ratchet continuation, route-to-ACI mapping, explicit fingerprint trust, and atomic single-use key claims. Open work includes authenticated registration/claim routes, desktop account and peer-verification flows, corrupt-state recovery, and Linux/macOS builds. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the full acceptance criteria and current evidence.
+Message routes stay disabled until Pulse has a reviewed wire contract and completes the remaining recovery and failure gates. The Windows harness proves encrypted persistent ratchet continuation, route-to-ACI mapping, explicit fingerprint trust, and atomic single-use key claims. Open work includes authenticated registration/claim routes, corrupt-state recovery, and Linux/macOS builds. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the full acceptance criteria and current evidence.
 
 ## Brand tokens
 

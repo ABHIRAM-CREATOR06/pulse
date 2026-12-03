@@ -1,7 +1,7 @@
 use std::{sync::mpsc, thread};
 
 use eframe::egui;
-use pulse_core::account::LocalAccount;
+use pulse_core::account::{LocalAccount, VerifiedContact};
 use pulse_core::atproto::resolve_handle;
 use pulse_core::dlp::{Config, CustomRule, Engine, Mode, ScanResult, Severity};
 
@@ -31,6 +31,7 @@ enum Page {
     DataProtection,
     IdentityDiscovery,
     Account,
+    Contacts,
     Settings,
 }
 
@@ -49,6 +50,14 @@ struct PulseDesktop {
     account_task: Option<mpsc::Receiver<Result<LocalAccount, String>>>,
     account_error: Option<String>,
     usid_input: String,
+    contacts: Vec<VerifiedContact>,
+    contact_alias: String,
+    contact_usid: String,
+    contact_identity_key: String,
+    contact_fingerprint: Option<String>,
+    contact_confirmation: String,
+    contact_compared_out_of_band: bool,
+    contact_error: Option<String>,
 }
 
 impl Default for PulseDesktop {
@@ -57,6 +66,10 @@ impl Default for PulseDesktop {
             Ok(account) => (account, None),
             Err(error) => (None, Some(error.to_string())),
         };
+        let contacts = account
+            .as_ref()
+            .and_then(|account| account.verified_contacts().ok())
+            .unwrap_or_default();
         Self {
             page: Page::Chats,
             draft: String::new(),
@@ -72,6 +85,14 @@ impl Default for PulseDesktop {
             account_task: None,
             account_error,
             usid_input: String::new(),
+            contacts,
+            contact_alias: String::new(),
+            contact_usid: String::new(),
+            contact_identity_key: String::new(),
+            contact_fingerprint: None,
+            contact_confirmation: String::new(),
+            contact_compared_out_of_band: false,
+            contact_error: None,
         }
     }
 }
@@ -103,6 +124,7 @@ impl eframe::App for PulseDesktop {
             self.account_task = None;
             match result {
                 Ok(account) => {
+                    self.contacts = account.verified_contacts().unwrap_or_default();
                     self.account = Some(account);
                     self.account_error = None;
                     self.usid_input.clear();
@@ -136,6 +158,7 @@ impl eframe::App for PulseDesktop {
                         "AT Protocol lookup",
                     );
                     ui.selectable_value(&mut selected_page, Page::Account, "Local account");
+                    ui.selectable_value(&mut selected_page, Page::Contacts, "Contacts");
                     ui.selectable_value(&mut selected_page, Page::Settings, "Settings");
                 });
 
@@ -144,6 +167,7 @@ impl eframe::App for PulseDesktop {
                     Page::DataProtection => self.show_data_protection(ui),
                     Page::IdentityDiscovery => self.show_identity_discovery(ui),
                     Page::Account => self.show_account(ui),
+                    Page::Contacts => self.show_contacts(ui),
                     Page::Settings => self.show_settings(ui),
                 });
             });
@@ -280,11 +304,134 @@ impl PulseDesktop {
         ui.label("Lookup is off when this page opens. This client does not publish records or connect a DID to your Pulse identity.");
     }
 
+    fn show_contacts(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Verified contacts");
+        ui.label("Contacts are encrypted in this device's account vault. No relay lookup or message sending is connected.");
+        ui.add_space(8.0);
+        if self.account.is_none() {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "Create or open a local account before adding a contact.",
+            );
+            return;
+        }
+        if self.contacts.is_empty() {
+            ui.label("No verified contacts yet.");
+        } else {
+            for contact in &self.contacts {
+                ui.group(|ui| {
+                    ui.strong(&contact.alias);
+                    ui.label(format!(
+                        "Route {} · device {}",
+                        contact.hashed_usid, contact.device_id
+                    ));
+                    ui.monospace(&contact.safety_number);
+                });
+            }
+        }
+
+        ui.add_space(12.0);
+        ui.heading("Add a contact by shared identity");
+        ui.label("Exchange the peer's private USID and identity public key directly. Never use a DID or relay lookup as a trust anchor.");
+        ui.horizontal(|ui| {
+            ui.label("Contact name");
+            ui.text_edit_singleline(&mut self.contact_alias);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Peer USID");
+            ui.text_edit_singleline(&mut self.contact_usid);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Identity public key (hex)");
+            ui.text_edit_singleline(&mut self.contact_identity_key);
+        });
+        if ui.button("Compute safety number").clicked() {
+            self.contact_fingerprint = None;
+            self.contact_confirmation.clear();
+            self.contact_compared_out_of_band = false;
+            self.contact_error = None;
+            let result = hex::decode(self.contact_identity_key.trim())
+                .map_err(|_| "Identity key must be hexadecimal.".to_owned())
+                .and_then(|identity_key| {
+                    self.account
+                        .as_ref()
+                        .expect("account checked above")
+                        .contact_safety_number(&self.contact_usid, 1, &identity_key)
+                        .map_err(|error| error.to_string())
+                });
+            match result {
+                Ok(fingerprint) => self.contact_fingerprint = Some(fingerprint),
+                Err(error) => self.contact_error = Some(error),
+            }
+        }
+        if let Some(fingerprint) = self.contact_fingerprint.clone() {
+            ui.add_space(8.0);
+            ui.label("Compare this complete safety number with your contact over a trusted, separate channel before proceeding.");
+            ui.monospace(&fingerprint);
+            ui.checkbox(
+                &mut self.contact_compared_out_of_band,
+                "I compared the full safety number with this contact out of band",
+            );
+            ui.horizontal(|ui| {
+                ui.label("Confirmed number");
+                ui.text_edit_singleline(&mut self.contact_confirmation);
+            });
+            if ui
+                .add_enabled(
+                    self.contact_compared_out_of_band
+                        && self.contact_confirmation.trim() == fingerprint,
+                    egui::Button::new("Trust and save contact"),
+                )
+                .clicked()
+            {
+                let result = hex::decode(self.contact_identity_key.trim())
+                    .map_err(|_| "Identity key must be hexadecimal.".to_owned())
+                    .and_then(|identity_key| {
+                        self.account
+                            .as_ref()
+                            .expect("account checked above")
+                            .trust_contact(
+                                &self.contact_alias,
+                                &self.contact_usid,
+                                1,
+                                &identity_key,
+                                &self.contact_confirmation,
+                            )
+                            .map_err(|error| error.to_string())
+                    });
+                match result {
+                    Ok(contact) => {
+                        if let Some(existing) = self.contacts.iter_mut().find(|existing| {
+                            existing.hashed_usid == contact.hashed_usid
+                                && existing.device_id == contact.device_id
+                        }) {
+                            *existing = contact;
+                        } else {
+                            self.contacts.push(contact);
+                        }
+                        self.contact_alias.clear();
+                        self.contact_usid.clear();
+                        self.contact_identity_key.clear();
+                        self.contact_fingerprint = None;
+                        self.contact_confirmation.clear();
+                        self.contact_compared_out_of_band = false;
+                        self.contact_error = None;
+                    }
+                    Err(error) => self.contact_error = Some(error),
+                }
+            }
+        }
+        if let Some(error) = &self.contact_error {
+            ui.add_space(8.0);
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+    }
+
     fn show_chats(&mut self, ui: &mut egui::Ui) {
         ui.heading("Chats");
         ui.add_space(12.0);
         ui.label("No account is connected.");
-        ui.label("Account registration, contacts, encrypted messaging, and file transfer are not available in this build.");
+        ui.label("Encrypted messaging and file transfer are not available in this build.");
         ui.add_space(16.0);
         ui.label("Open Data protection to inspect a draft locally. Draft text stays in this process and is not sent.");
         if ui.button("Inspect a draft").clicked() {
@@ -420,7 +567,7 @@ impl PulseDesktop {
     fn show_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.label("DLP preferences and custom rules are stored in the desktop app settings. Draft text is not saved.");
-        ui.label("The local account vault uses OS credential storage. Relay registration, contacts, and peer verification are not available yet.");
+        ui.label("The local account vault uses OS credential storage. Verified contacts are local only; relay registration and messaging are not available yet.");
     }
 }
 

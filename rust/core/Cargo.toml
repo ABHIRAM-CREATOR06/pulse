@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 aes-gcm-siv = "0.12.1"
 async-trait = "0.1.92"
+base64 = "0.22.1"
 hmac = "0.13.0"
 futures-executor = "0.3.32"
 hex = "0.4.3"

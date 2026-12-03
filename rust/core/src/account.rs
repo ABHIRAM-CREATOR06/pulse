@@ -10,6 +10,7 @@ use libsignal_protocol::{
     KyberPreKeyRecord, KyberPreKeyStore, PreKeyId, PreKeyRecord, PreKeyStore, SignedPreKeyId,
     SignedPreKeyRecord, SignedPreKeyStore, Timestamp, kem,
 };
+use libsignal_protocol::{IdentityKey, ProtocolAddress};
 use rand::{
     RngCore, SeedableRng, TryRngCore,
     rngs::{OsRng, StdRng},
@@ -27,6 +28,8 @@ const DEVICE_ID: u32 = 1;
 const SIGNED_PREKEY_ID: u32 = 1;
 const KYBER_PREKEY_ID: u32 = 1;
 const INITIAL_ONE_TIME_PREKEYS: u32 = 100;
+const CONTACTS_RECORD: &str = "verified-contacts-v1";
+const PUBLIC_BUNDLE_VERSION: u8 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountError {
@@ -38,27 +41,39 @@ pub enum AccountError {
     Keyring(String),
     #[error("USID must be 64 lowercase hexadecimal characters")]
     InvalidUsid,
+    #[error("contact details are invalid or the peer device is unsupported")]
+    InvalidContact,
+    #[error("encrypted contact data is malformed")]
+    InvalidEncryptedState,
+    #[error("message envelope is malformed or addressed to another account")]
+    InvalidEnvelope,
+    #[error("the peer has not been verified in this account")]
+    UnverifiedContact,
     #[error("system clock is before the Unix epoch")]
     Clock,
     #[error("the operating system random number generator failed")]
     Random,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PublicSignedKey {
     pub id: u32,
     pub public_key: Vec<u8>,
     pub signature: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PublicOneTimePreKey {
     pub id: u32,
     pub public_key: Vec<u8>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PublicDeviceBundle {
+    pub version: u8,
     pub hashed_usid: String,
     pub device_id: u32,
     pub registration_id: u32,
@@ -68,11 +83,21 @@ pub struct PublicDeviceBundle {
     pub one_time_pre_keys: Vec<PublicOneTimePreKey>,
 }
 
+/// A peer identity accepted after an out-of-band safety-number comparison.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VerifiedContact {
+    pub alias: String,
+    pub hashed_usid: String,
+    pub device_id: u32,
+    pub identity_key: Vec<u8>,
+    pub safety_number: String,
+}
+
 pub struct LocalAccount {
-    usid: Zeroizing<String>,
-    hashed_usid: String,
-    vault: SignalVault,
-    public_bundle: PublicDeviceBundle,
+    pub(crate) usid: Zeroizing<String>,
+    pub(crate) hashed_usid: String,
+    pub(crate) vault: SignalVault,
+    pub(crate) public_bundle: PublicDeviceBundle,
 }
 
 impl LocalAccount {
@@ -139,6 +164,87 @@ impl LocalAccount {
         self.vault.database_path()
     }
 
+    /// Computes the libsignal safety number for a peer bundle without trusting
+    /// it. The caller must compare the returned value through a trusted channel.
+    pub fn contact_safety_number(
+        &self,
+        peer_usid: &str,
+        device_id: u32,
+        identity_key: &[u8],
+    ) -> Result<String, AccountError> {
+        validate_usid(peer_usid)?;
+        if crate::addressing::hashed_usid(peer_usid) == self.hashed_usid {
+            return Err(AccountError::InvalidContact);
+        }
+        let identity = IdentityKey::decode(identity_key)?;
+        let address = peer_address(peer_usid, device_id)?;
+        let transaction = self.vault.begin_signal_transaction()?;
+        transaction
+            .remote_fingerprint(&address, &identity)
+            .map_err(AccountError::Vault)
+    }
+
+    /// Persists and trusts a peer only when the user supplies the exact
+    /// libsignal safety number they independently compared out of band.
+    pub fn trust_contact(
+        &self,
+        alias: &str,
+        peer_usid: &str,
+        device_id: u32,
+        identity_key: &[u8],
+        confirmed_safety_number: &str,
+    ) -> Result<VerifiedContact, AccountError> {
+        let alias = alias.trim();
+        if alias.is_empty() || alias.len() > 80 || alias.chars().any(char::is_control) {
+            return Err(AccountError::InvalidContact);
+        }
+        validate_usid(peer_usid)?;
+        if crate::addressing::hashed_usid(peer_usid) == self.hashed_usid {
+            return Err(AccountError::InvalidContact);
+        }
+        let identity = IdentityKey::decode(identity_key)?;
+        let address = peer_address(peer_usid, device_id)?;
+        let transaction = self.vault.begin_signal_transaction()?;
+        let fingerprint = transaction.remote_fingerprint(&address, &identity)?;
+        if fingerprint != confirmed_safety_number.trim() {
+            return Err(AccountError::Vault(VaultError::IdentityVerificationFailed));
+        }
+        transaction.verify_and_trust_remote_identity(
+            &address,
+            &identity,
+            confirmed_safety_number,
+        )?;
+
+        let mut contacts = load_contacts(&transaction)?;
+        let contact = VerifiedContact {
+            alias: alias.to_owned(),
+            hashed_usid: crate::addressing::hashed_usid(peer_usid),
+            device_id,
+            identity_key: identity.serialize().to_vec(),
+            safety_number: fingerprint,
+        };
+        if let Some(existing) = contacts.iter_mut().find(|existing| {
+            existing.hashed_usid == contact.hashed_usid && existing.device_id == contact.device_id
+        }) {
+            *existing = contact.clone();
+        } else {
+            contacts.push(contact.clone());
+        }
+        let encoded =
+            serde_json::to_vec(&contacts).map_err(|_| AccountError::InvalidEncryptedState)?;
+        transaction.save_app_record(CONTACTS_RECORD, &encoded)?;
+        transaction.commit()?;
+        Ok(contact)
+    }
+
+    /// Lists contacts that were accepted with a matching safety number.
+    pub fn verified_contacts(&self) -> Result<Vec<VerifiedContact>, AccountError> {
+        let transaction = self.vault.begin_signal_transaction()?;
+        let contacts = load_contacts(&transaction)?;
+        transaction.commit()?;
+        Ok(contacts)
+    }
+
     fn create_with_usid(usid: &str) -> Result<Self, AccountError> {
         validate_usid(usid)?;
         let locator = active_account_entry()?;
@@ -173,7 +279,23 @@ impl LocalAccount {
     }
 }
 
-fn create_vault(usid: &str, vault: SignalVault) -> Result<LocalAccount, AccountError> {
+fn peer_address(peer_usid: &str, device_id: u32) -> Result<ProtocolAddress, AccountError> {
+    crate::addressing::protocol_address(&crate::addressing::hashed_usid(peer_usid), device_id)
+        .map_err(|_| AccountError::InvalidContact)
+}
+
+pub(crate) fn load_contacts(
+    transaction: &crate::vault::SignalVaultTransaction,
+) -> Result<Vec<VerifiedContact>, AccountError> {
+    transaction
+        .load_app_record(CONTACTS_RECORD)?
+        .map(|bytes| {
+            serde_json::from_slice(&bytes).map_err(|_| AccountError::InvalidEncryptedState)
+        })
+        .unwrap_or_else(|| Ok(Vec::new()))
+}
+
+pub(crate) fn create_vault(usid: &str, vault: SignalVault) -> Result<LocalAccount, AccountError> {
     let mut seed = Zeroizing::new([0u8; 32]);
     let mut os_rng = OsRng;
     os_rng
@@ -245,7 +367,7 @@ fn create_vault(usid: &str, vault: SignalVault) -> Result<LocalAccount, AccountE
     })
 }
 
-fn load_public_bundle(
+pub(crate) fn load_public_bundle(
     transaction: &crate::vault::SignalVaultTransaction,
     hashed_usid: String,
 ) -> Result<PublicDeviceBundle, AccountError> {
@@ -270,6 +392,7 @@ fn load_public_bundle(
             }
         }
         Ok::<_, libsignal_protocol::SignalProtocolError>(PublicDeviceBundle {
+            version: PUBLIC_BUNDLE_VERSION,
             hashed_usid,
             device_id: DEVICE_ID,
             registration_id,
@@ -318,6 +441,7 @@ mod tests {
         let vault = SignalVault::open_with_test_key(directory.path(), &usid, [0x51; 32]);
         let account = create_vault(&usid, vault).expect("create local protocol account");
         let bundle = account.public_bundle();
+        assert_eq!(bundle.version, PUBLIC_BUNDLE_VERSION);
         assert_eq!(bundle.hashed_usid, hashed_usid(&usid));
         assert_eq!(bundle.device_id, DEVICE_ID);
         assert!((1..=0x3fff).contains(&bundle.registration_id));
@@ -351,5 +475,54 @@ mod tests {
             validate_usid(&"AB".repeat(32)),
             Err(AccountError::InvalidUsid)
         ));
+    }
+
+    #[test]
+    fn contact_is_saved_only_after_safety_number_confirmation() {
+        let directory = tempfile::tempdir().expect("temporary account data directory");
+        let local_usid = "ab".repeat(32);
+        let peer_usid = "cd".repeat(32);
+        let local_vault =
+            SignalVault::open_with_test_key(directory.path(), &local_usid, [0x61; 32]);
+        let local = create_vault(&local_usid, local_vault).expect("create local account");
+        let peer_vault = SignalVault::open_with_test_key(directory.path(), &peer_usid, [0x62; 32]);
+        let peer = create_vault(&peer_usid, peer_vault).expect("create peer account");
+        let peer_key = peer.public_bundle().identity_key.clone();
+        assert!(matches!(
+            local.contact_safety_number(&local_usid, 1, &local.public_bundle().identity_key),
+            Err(AccountError::InvalidContact)
+        ));
+        let fingerprint = local
+            .contact_safety_number(&peer_usid, 1, &peer_key)
+            .expect("compute peer safety number");
+
+        assert!(matches!(
+            local.trust_contact("Peer", &peer_usid, 1, &peer_key, "000000"),
+            Err(AccountError::Vault(VaultError::IdentityVerificationFailed))
+        ));
+        assert!(local.verified_contacts().expect("list contacts").is_empty());
+
+        let trusted = local
+            .trust_contact("Peer", &peer_usid, 1, &peer_key, &fingerprint)
+            .expect("trust after matching safety number");
+        assert_eq!(trusted.safety_number, fingerprint);
+        let reopened_vault =
+            SignalVault::open_with_test_key(directory.path(), &local_usid, [0x61; 32]);
+        let transaction = reopened_vault
+            .begin_signal_transaction()
+            .expect("open local account vault");
+        let public_bundle =
+            load_public_bundle(&transaction, hashed_usid(&local_usid)).expect("load local bundle");
+        transaction.commit().expect("commit account open");
+        let reopened = LocalAccount {
+            usid: Zeroizing::new(local_usid.clone()),
+            hashed_usid: public_bundle.hashed_usid.clone(),
+            vault: reopened_vault,
+            public_bundle,
+        };
+        assert_eq!(
+            reopened.verified_contacts().expect("persisted contact"),
+            vec![trusted]
+        );
     }
 }
