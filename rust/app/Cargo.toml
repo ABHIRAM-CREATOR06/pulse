@@ -8,4 +8,9 @@ rust-version.workspace = true
 [dependencies]
 axum.workspace = true
 serde.workspace = true
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+thiserror = "2.0.21"
 tokio.workspace = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

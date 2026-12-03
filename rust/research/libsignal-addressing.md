@@ -1,27 +1,29 @@
-# libsignal address mapping question
+# Libsignal service ID mapping
 
 ## Source reviewed
 
 Pinned libsignal source: commit `b248c7c0fff748b3a105cdd224e9205144996b6c`.
 
-- `rust/core/src/address.rs`: `ServiceId` is a typed UUID (ACI or PNI). `parse_from_service_id_string` accepts a hyphenated UUID as ACI and `PNI:<hyphenated UUID>` as PNI.
-- `rust/protocol/src/protocol.rs`: `SignalMessage::serialize_addresses` parses both `ProtocolAddress` names as service IDs; when either name is invalid it returns `None`, and the MAC input has no serialized address pair. When valid, the fixed-width sender and recipient IDs and device IDs are authenticated as part of the message MAC.
-- `rust/protocol/src/identity_key.rs`: `IdentityKey::is_same_account` also relies on equal identity keys and valid service IDs.
+- `rust/core/src/address.rs`: `ServiceId::parse_from_service_id_string` accepts only canonical hyphenated UUID syntax for ACI/PNI service IDs.
+- `rust/protocol/src/protocol.rs`: `SignalMessage::serialize_addresses` parses both `ProtocolAddress` names as service IDs. When either name is invalid, it omits address serialization from the message MAC input. Valid names bind service IDs and device IDs into that authentication value.
+- `rust/protocol/src/identity_key.rs`: account identity comparisons also rely on valid service IDs.
+- `rust/protocol/src/fingerprint.rs`: `Fingerprint::new` uses the identity keys and IDs to generate a symmetric display value; the pinned implementation supports version 2 and validates iteration counts.
 
-## Consequence for Pulse
+## Accepted mapping (ADR-008)
 
-Pulse relay routes are SHA-256-sized `hashedUsid` values, not Signal ACI/PNI UUIDs. Passing a 64-character hex route directly as `ProtocolAddress::name()` means libsignal cannot serialize the two addresses into the message MAC. Pulse must not make that assumption silently.
+`pulse-core::addressing::protocol_address` accepts a canonical lowercase 64-hex-character `hashedUsid`, decodes its 32 bytes, and computes:
 
-## Candidate to evaluate, not accepted
+```text
+SHA-256("pulse-internal-aci-v1\\0" || decoded_hashedUsid)
+```
 
-Derive a stable internal ACI UUID for each `hashedUsid` using a domain-separated SHA-256 digest, take 128 bits, encode as a canonical UUID, and keep it local to the client protocol address. Keep the 256-bit `hashedUsid` for relay routing. Do not expose the internal UUID as an account identifier. A collision is extremely unlikely but this construction and identifier binding need explicit review and cross-peer tests. Device IDs still need a product rule.
+The first 128 digest bits become an RFC 9562 UUIDv8 ACI after setting its version and variant bits. Libsignal device IDs are validated in the range 1 through 127. The internal UUID stays local; the relay sees only the full `hashedUsid` route. The versioned domain string is part of the protocol contract. A later mapping change requires a protocol migration.
 
-## Required proof
+The mapping binds a route to a valid authenticated protocol address; it does not authenticate the owner of that route. Account authentication and safety-number verification are still required. UUIDv8 leaves 122 hash-derived bits, so collision probability follows the birthday bound for 122 bits; no UUID is used as a trust anchor.
 
-1. Both peers derive the same valid service ID from the same canonical route identifier.
-2. Different account route identifiers do not map to the same internal service ID in generated cases.
-3. Signal messages authenticated for one pair of service/device IDs fail verification for a different pair.
-4. The service ID does not leak into relay metadata, AT Protocol records, or user-facing identity displays.
-5. The implementation is pinned to the libsignal revision and retested when that revision changes.
+## Evidence
 
-Do not add this mapping to `pulse-core` or use it in production until the protocol decision and the libsignal runtime gate are complete.
+- Tests check canonical input validation, service ID parsing, device ID separation, deterministic mapping, and no collisions across 1,024 generated route IDs.
+- The durable two-peer test uses mapped addresses for all session setup, and a message delivered under the wrong sender route is rejected.
+- The test build uses the exact libsignal revision listed above.
+- No relay or AT Protocol record currently includes the internal UUID; those network paths are not implemented.

@@ -69,3 +69,23 @@ Context: the user authorized read-only validation and chose public discovery off
 Decision: expose a desktop-only, session opt-in lookup through the fixed public `com.atproto.identity.resolveHandle` endpoint. Do not send a Pulse ID or relay address. Do not authenticate, fetch key records, publish records, or link the returned DID to a Pulse account. Treat the result as a discovery hint only.
 
 Consequences: the lookup does not complete public identity discovery or key verification. Before any DID is used for peer identity, Pulse must fetch and validate its DID document, confirm the handle bidirectionally, and still verify the libsignal fingerprint independently. Record publishing remains disabled pending a user-authorized account lifecycle and atomic prekey-claim design.
+
+## ADR-008: Derive an internal libsignal service ID from the relay route
+
+Status: accepted (2026-12-03)
+
+Context: libsignal authenticates protocol addresses only when their names parse as UUID-based ACI/PNI service IDs. Pulse routes use 256-bit `hashedUsid` values that cannot be used directly. Publishing the internal UUID would reveal a stable cross-service identifier.
+
+Decision: derive a local UUIDv8 ACI by hashing `pulse-internal-aci-v1\0 || decoded_hashedUsid` with SHA-256, taking the first 128 bits, and setting the RFC UUIDv8 version and variant bits. Keep the full `hashedUsid` for relay routing. Use libsignal device IDs 1 through 127; the derived UUID never appears in a relay envelope, AT Protocol record, or user-facing identity.
+
+Consequences: clients that use this address scheme derive the same internal service ID for a route, and libsignal includes valid addresses in message authentication. The mapping is pinned by `pulse-core::addressing` tests. Changing the domain or mapping later requires a protocol version migration. This mapping is not an authentication or trust mechanism.
+
+## ADR-009: Require explicit libsignal fingerprint confirmation
+
+Status: accepted (2026-12-03)
+
+Context: silent trust-on-first-use or automatic identity replacement would let a key-directory attacker change the peer identity without a visible trust decision. The new protocol uses libsignal fingerprints, not Halonyx safety numbers.
+
+Decision: compute version 2 display fingerprints with 5,200 iterations through the pinned libsignal fingerprint API. Store reads report unknown or changed identities as untrusted. Session callbacks cannot add or replace a peer key; the account transaction accepts a key only when the supplied display fingerprint matches exactly. A future desktop contact flow must display the value and obtain the user's out-of-band confirmation before calling that API.
+
+Consequences: first-contact session setup and changed-key communication fail closed unless a caller performs the verification step. The core comparison and persistence behavior is tested, but the desktop does not yet provide peer verification UI.

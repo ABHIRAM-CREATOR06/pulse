@@ -3,12 +3,12 @@
 ## Current state
 
 - `pulse-app` and `pulse-desktop` build on the current Windows MSVC toolchain.
-- The native desktop shell has Chats, Data protection, AT Protocol lookup, and Settings pages. Local DLP preview and a session opt-in public handle lookup are functional.
+- The native desktop shell has Chats, Data protection, AT Protocol lookup, account setup, and Settings pages. Local DLP preview and a session opt-in public handle lookup are functional. Account setup creates, opens, and activates local identities backed by the encrypted vault; it does not create a relay account.
 - DLP preferences and custom rules persist; drafts and match details stay in memory only. No audit log is written.
 - The AT Protocol page sends the public handle to a fixed XRPC resolver after the user enables lookup. It shows only a DID hint; it does not fetch a DID document, verify the handle bidirectionally, link a Pulse ID, or publish records.
 - The server binds to `127.0.0.1:3000` by default and serves only `GET /healthz`.
 - `PULSE_BIND_ADDR` changes the listener address.
-- No account, database, crypto session, network messaging, file transfer, AT Protocol key discovery, or record publishing exists yet.
+- The core has persistent libsignal sessions and a local account vault, and the app has a local account screen. There is no authenticated relay account, contact exchange, peer verification UI, network messaging, file transfer, AT Protocol key discovery, or record publishing.
 - Do not present the health endpoint as proof that messaging is ready.
 
 ## Commands
@@ -24,10 +24,14 @@ cargo run -p pulse-desktop
 
 ## Next implementation gates
 
-1. Re-run the libsignal spike after resolving Win32 error 623 for `protoc`; the current test build stops before any tests execute.
-2. Define the versioned Pulse relay protocol and store schema against the accepted decisions in `DECISIONS.md`.
-3. Add routes and persistence only after those contracts are settled. Keep plaintext and placeholder crypto out of network paths.
-4. Keep ATProto records disabled unless the user authorizes a disposable-account OAuth test and the record/prekey claim behavior is verified.
+1. Add peer contact exchange and explicit safety-number verification UI; keep sends paused until the peer is verified.
+2. Specify account registration, device authentication, relay bundle publishing and OPK claim endpoints before connecting the existing SQLite directory to HTTP.
+3. Add a reviewed versioned mailbox contract and persistent delivery/acknowledgement state. Keep message routes disabled until the full cross-platform persistence and recovery gates pass.
+4. Validate corrupt-state recovery and run Windows, Linux, and macOS builds and harnesses. ATProto record publishing stays disabled; the user requested read-only validation only.
+
+## Latest Windows checkpoint
+
+`cargo test --workspace --locked --offline` passed 16 tests (13 core, 3 app); `cargo build --workspace --locked --offline` is the required desktop/server build. Use a working `protoc` via `PROTOC` for the pinned libsignal SPQR dependency. Build output should go to a temp target directory rather than the repository.
 
 ## Files to read first
 

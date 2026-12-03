@@ -1,6 +1,7 @@
 use std::{sync::mpsc, thread};
 
 use eframe::egui;
+use pulse_core::account::LocalAccount;
 use pulse_core::atproto::resolve_handle;
 use pulse_core::dlp::{Config, CustomRule, Engine, Mode, ScanResult, Severity};
 
@@ -29,6 +30,7 @@ enum Page {
     Chats,
     DataProtection,
     IdentityDiscovery,
+    Account,
     Settings,
 }
 
@@ -43,10 +45,18 @@ struct PulseDesktop {
     handle_input: String,
     lookup: Option<mpsc::Receiver<Result<String, String>>>,
     lookup_result: Option<Result<String, String>>,
+    account: Option<LocalAccount>,
+    account_task: Option<mpsc::Receiver<Result<LocalAccount, String>>>,
+    account_error: Option<String>,
+    usid_input: String,
 }
 
 impl Default for PulseDesktop {
     fn default() -> Self {
+        let (account, account_error) = match LocalAccount::open_active() {
+            Ok(account) => (account, None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         Self {
             page: Page::Chats,
             draft: String::new(),
@@ -58,6 +68,10 @@ impl Default for PulseDesktop {
             handle_input: String::new(),
             lookup: None,
             lookup_result: None,
+            account,
+            account_task: None,
+            account_error,
+            usid_input: String::new(),
         }
     }
 }
@@ -74,6 +88,27 @@ impl eframe::App for PulseDesktop {
         if let Some(result) = completed_lookup {
             self.lookup_result = Some(result);
             self.lookup = None;
+        }
+        let completed_account =
+            self.account_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Account operation stopped unexpectedly.".into()))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_account {
+            self.account_task = None;
+            match result {
+                Ok(account) => {
+                    self.account = Some(account);
+                    self.account_error = None;
+                    self.usid_input.clear();
+                }
+                Err(error) => self.account_error = Some(error),
+            }
         }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
@@ -100,6 +135,7 @@ impl eframe::App for PulseDesktop {
                         Page::IdentityDiscovery,
                         "AT Protocol lookup",
                     );
+                    ui.selectable_value(&mut selected_page, Page::Account, "Local account");
                     ui.selectable_value(&mut selected_page, Page::Settings, "Settings");
                 });
 
@@ -107,6 +143,7 @@ impl eframe::App for PulseDesktop {
                     Page::Chats => self.show_chats(ui),
                     Page::DataProtection => self.show_data_protection(ui),
                     Page::IdentityDiscovery => self.show_identity_discovery(ui),
+                    Page::Account => self.show_account(ui),
                     Page::Settings => self.show_settings(ui),
                 });
             });
@@ -120,6 +157,83 @@ impl eframe::App for PulseDesktop {
 }
 
 impl PulseDesktop {
+    fn show_account(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Local account");
+        ui.label("Your private USID stays on this device. The encrypted vault key is held in the OS credential store.");
+        ui.label(
+            "Creating or opening an account does not register it with a relay or publish keys.",
+        );
+        ui.add_space(12.0);
+
+        if let Some(account) = &self.account {
+            ui.strong("Account ready on this device");
+            ui.horizontal(|ui| {
+                ui.label("Private USID");
+                ui.monospace(account.usid());
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(account.usid().to_owned());
+                }
+            });
+            ui.label(format!("Relay route: {}", account.hashed_usid()));
+            ui.label(format!(
+                "Device {} · {} one-time pre-keys stored locally",
+                account.public_bundle().device_id,
+                account.public_bundle().one_time_pre_keys.len()
+            ));
+            ui.label("Share your USID only with people you intend to contact. Contacts, key publication, and messaging are not available yet.");
+        } else {
+            let pending = self.account_task.is_some();
+            ui.label("Create a new encrypted local profile or restore one with its private USID.");
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !pending,
+                        egui::Button::new(if pending {
+                            "Working…"
+                        } else {
+                            "Create local account"
+                        }),
+                    )
+                    .clicked()
+                {
+                    let (sender, receiver) = mpsc::channel();
+                    self.account_task = Some(receiver);
+                    thread::spawn(move || {
+                        let result = LocalAccount::create().map_err(|error| error.to_string());
+                        let _ = sender.send(result);
+                    });
+                }
+            });
+            ui.add_space(8.0);
+            ui.label("Restore an existing local vault");
+            ui.horizontal(|ui| {
+                ui.text_edit_singleline(&mut self.usid_input);
+                if ui
+                    .add_enabled(
+                        !pending && !self.usid_input.is_empty(),
+                        egui::Button::new("Open"),
+                    )
+                    .clicked()
+                {
+                    let usid = self.usid_input.clone();
+                    let (sender, receiver) = mpsc::channel();
+                    self.account_task = Some(receiver);
+                    thread::spawn(move || {
+                        let result = LocalAccount::open(&usid)
+                            .and_then(|account| account.activate().map(|()| account))
+                            .map_err(|error| error.to_string());
+                        let _ = sender.send(result);
+                    });
+                }
+            });
+        }
+
+        if let Some(error) = &self.account_error {
+            ui.add_space(8.0);
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
+    }
+
     fn show_identity_discovery(&mut self, ui: &mut egui::Ui) {
         ui.heading("AT Protocol handle lookup");
         ui.label("Read-only lookup through the public Bluesky identity service. It sees your IP address and the handle; no Pulse ID or relay address is sent.");
@@ -306,7 +420,7 @@ impl PulseDesktop {
     fn show_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.label("DLP preferences and custom rules are stored in the desktop app settings. Draft text is not saved.");
-        ui.label("Account, relay, secure storage, and identity settings are unavailable until their protocol implementations are ready.");
+        ui.label("The local account vault uses OS credential storage. Relay registration, contacts, and peer verification are not available yet.");
     }
 }
 

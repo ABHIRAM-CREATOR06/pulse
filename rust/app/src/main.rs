@@ -1,11 +1,7 @@
-mod config;
-mod http;
-
 use std::error::Error;
 
+use pulse_app::{config::Settings, http};
 use tokio::net::TcpListener;
-
-use crate::config::Settings;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {

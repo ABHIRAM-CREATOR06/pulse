@@ -40,7 +40,7 @@ These are feasibility observations, not a security review or production readines
 - Workaround: built protobuf v27.2 from cached `protobuf-src` source with Visual Studio 18 CMake/MSVC into a temporary directory outside the repo. The first build exposed a static/dynamic MSVC runtime mismatch between protobuf and Abseil (`LNK2038`); reconfiguring both to the dynamic runtime fixed it. `protoc.exe --version` reports `libprotoc 27.2`.
 - Command: `PROTOC=<temporary source-built protoc.exe> CARGO_TARGET_DIR=<temporary directory> cargo +stable test --manifest-path spikes/libsignal-source/Cargo.toml -p libsignal-protocol --lib --no-fail-fast --offline`.
 - Result: the pinned `libsignal-protocol` crate compiled on Windows MSVC and all 81 upstream library unit tests passed (0 failed, 0 ignored). The source checkout remained pinned at `b248c7c0fff748b3a105cdd224e9205144996b6c`.
-- Pulse integration: added `pulse-core::signal` test-only two-peer exchange against the pinned Git dependency. `cargo test -p pulse-core two_peers_exchange_authenticated_messages_both_directions --no-fail-fast --locked --offline` passed on Windows. The harness used Kyber1024-signed bundles and valid UUID service IDs; it exchanged three messages, rejected a tampered message, replay, wrong claimed sender address, and wrong outer message kind. It uses in-memory stores and does not pass the durability or identity-policy gates.
+- Pulse integration: the two-peer test harness against the pinned Git dependency uses encrypted SQLite-backed `pulse-core::vault` stores. It uses Kyber1024-backed bundles and UUIDv8 service IDs derived from private route identifiers; it exchanges messages in both directions, rejects tampering, replay, wrong claimed sender address, and wrong outer message kind, then closes and reopens both account handles and continues the ratchet. The core suite also covers account creation with a signed Kyber bundle and 100 OPKs, encrypted persistence, rollback, account key separation, missing-key failure, and explicit fingerprint trust. The relay key-directory suite covers concurrent single-use OPK claims and consumed-key rejection. This is Windows-only evidence.
 - The earlier error 623 was a startup issue with the downloaded compiler binaries, not a libsignal failure. Compiling protobuf locally avoided those binaries. This workaround is machine-specific and is not a product dependency.
 - Cleanup after validation: the temporary `spikes/libsignal-source` checkout and `rust/tools/protoc-path` helper were removed. The Pulse dependency remains pinned to the exact libsignal commit in `rust/core/Cargo.toml` and `rust/Cargo.lock`. Re-running the upstream-only library command requires cloning that commit again; the Pulse integration harness runs from the Rust workspace.
 - Linux and macOS builds were not run. Platform feasibility remains open.
@@ -48,11 +48,12 @@ These are feasibility observations, not a security review or production readines
 ### Gate assessment
 
 - Upstream libsignal protocol unit tests on Windows: **81 passed**.
-- Pulse in-memory two-peer adapter harness on Windows: **passed**; durable adapter: **not run**.
-- Store-close/reopen and post-restore messages: **not run**.
-- Tamper/replay rejection through the adapter: **not run**.
-- Fingerprint API and identity-change behavior: source verified; runtime test **not run**.
-- SPQR requirement and state persistence: source verified; runtime round trip **not run**.
+- Pulse encrypted-vault two-peer adapter harness on Windows: **passed**; cross-platform persistence and corrupt-state recovery: **not verified**.
+- Store-close/reopen and post-restore messages: **passed** on Windows.
+- Tamper/replay rejection through the adapter: **passed** on Windows.
+- Fingerprint comparison and explicit trust/replacement behavior: **passed** in local tests.
+- SPQR-backed session state persistence: **passed** across vault close/reopen on Windows.
+- Workspace checkpoint: **16 tests passed** (13 core, 3 app) and workspace build passed on Windows MSVC.
 - Linux/macOS/Windows build matrix: **not passed**.
 - License/API risk: source and license identified; distribution counsel review **open**.
 

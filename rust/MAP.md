@@ -10,24 +10,24 @@ Build the Rust Pulse server and client from the Phase 0 Halonyx behavior invento
 | --- | --- | --- |
 | Rust server entry point | done | Axum startup, loopback default, graceful Ctrl+C, `GET /healthz`; workspace build passes on Windows MSVC. |
 | Config | done | `PULSE_BIND_ADDR`; validated as a socket address. |
-| Cryptographic adapter and stores | open | Wait for the libsignal build/session/persistence spike to pass. |
-| Relay persistence and API | open | Requires the revised protocol and storage schema. |
+| Cryptographic adapter and stores | in progress | Pinned libsignal adapter, encrypted SQLite/keyring vault, UUIDv8 route mapping, and explicit libsignal safety-number verification are implemented. Windows tests prove mapped-address exchange and ratchet recovery across reopen. Cross-platform and corruption gates remain. |
+| Relay key directory | in progress | SQLite bundle storage and single-use atomic OPK claims are implemented and concurrency-tested; no HTTP route until account authentication is specified. |
 | AT Protocol identity/discovery | in progress | Session opt-in handle-to-DID lookup exists. It does not validate a DID document, link an account, fetch keys, or publish records. |
 | Shared client core | in progress | DLP scanner and custom rules are implemented; DLP settings persist. Read-only ATProto handle resolution is in `pulse-core::atproto`. |
-| Native desktop client | in progress | Chats, Data protection, AT Protocol lookup, and Settings pages. Only local DLP preview and opt-in public handle lookup are functional; no accounts, messaging, or secure storage. |
+| Native desktop client | in progress | Chats, Data protection, AT Protocol lookup, account setup, and Settings pages. Local account create/open/activate uses the encrypted vault; messaging and peer verification UI remain open. |
 | Benchmark commands | open | Preserve the original CLI entry points after the application contract is defined. |
 
 ## Accepted decisions
 
-See [DECISIONS.md](DECISIONS.md). The current implementation is only an HTTP process and health endpoint. It does not implement messaging or claim end-to-end encryption.
+See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpoint; the crypto vault and relay key directory are not connected to network routes. The desktop does not support account creation or messaging and no end-to-end security claim is made.
 
 ## Next work
 
-1. Complete the libsignal runtime and platform spike; official and vendored `protoc` executables fail with Win32 error 623, and a source build is being investigated. No replacement cryptography is allowed.
-2. Resolve the libsignal `ServiceId` mapping question in `PROTOCOL.md` and `research/libsignal-addressing.md`, then settle account, relay envelope, state schema, failure behavior, and client/server boundaries.
+1. Complete protocol hardening: cross-platform vault builds, OPK claim route authentication, identity-change review UI, and corrupt-state recovery. Keep message routes disabled until all security gates pass.
+2. Define account registration, mailbox envelope, sender authentication, retention, and client/server boundaries against the storage primitives.
 3. Implement persistence and relay routes only against that reviewed specification.
 4. Implement DID document resolution and bidirectional handle confirmation before using a DID beyond display. Keep AT Protocol record publishing behind its separate authorization and prekey-claim gates.
 
 ## Checkpoint
 
-Desktop milestone remains incomplete. No JS behavior is wired to this Rust app and no app-level replay has been run. The libsignal build gate and ATProto write lifecycle gate remain open. `cargo check --workspace --locked --offline` and `cargo fmt --all -- --check` pass after the read-only lookup changes. No Rust tests have been run.
+Desktop milestone remains incomplete. The latest Windows MSVC checkpoint passed all 16 workspace tests and the workspace build. The core tests cover durable local account creation, a signed Kyber bundle and 100 OPKs, two-peer post-quantum messaging across vault reopen, explicit identity trust, route mapping, and encrypted persistence. Three relay key-directory tests cover atomic OPK claiming and consumed-key rejection. Message routes remain disabled; authenticated relay endpoints, peer verification UI, corrupt-state recovery, macOS/Linux validation, and ATProto write authorization remain open.

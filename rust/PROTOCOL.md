@@ -65,7 +65,7 @@ The current read-only resolver displays only a public DID hint. It does not fetc
 
 ## Open protocol decisions
 
-1. How a 256-bit `hashedUsid` maps to libsignal's UUID-based `ServiceId` and `ProtocolAddress`, including account/device IDs and address authentication. See `research/libsignal-addressing.md`.
+1. Stable UUIDv8 mapping from 256-bit `hashedUsid` to libsignal `ServiceId` and `ProtocolAddress` is implemented as ADR-008 and tested. Account ownership authentication and device authorization remain open.
 2. Account registration, challenge authentication, session tokens, device identifiers, revocation, recovery, and deletion.
 3. Exact outer transport schema, message IDs, status acknowledgements, device routing, payload/body size limits, and expiry.
 4. Serialized key bundle schema, key signatures, key rotation, expiry, refill behavior, and atomic one-time/last-resort pre-key claims.
@@ -78,4 +78,8 @@ Run a two-party protocol harness against the exact pinned libsignal revision. It
 
 ### Current gate evidence
 
-`pulse-core::signal` has a test-only two-peer harness pinned to libsignal commit `b248c7c0fff748b3a105cdd224e9205144996b6c`. On Windows MSVC it establishes a Kyber1024-backed session, exchanges messages both ways, continues the ratchet, and rejects a modified ciphertext, replay, wrong sender address, and a ciphertext parsed under the wrong outer kind. The harness uses libsignal in-memory stores. It does not prove durable recovery, one-time pre-key claim atomicity, two-account isolation, identity-change policy, or other operating systems. The desktop and relay do not call this module, and no messaging route is enabled.
+`pulse-core::vault` now stores each account's libsignal identity and protocol records in a SQLite database encrypted with AES-256-GCM-SIV. A random per-account key is held by the OS credential store (keyring 4.2.0); a keyed record index hides logical record names. Each protocol operation uses one `BEGIN IMMEDIATE` transaction across sessions, identities, EC pre-keys, signed pre-keys, and Kyber pre-keys. Dropping a failed operation rolls it back.
+
+On Windows MSVC, five vault tests pass for encrypted-at-rest identity records, reopen, rollback, wrong-key rejection, missing-key failure, account key separation, symmetric libsignal fingerprints, explicit first trust, and verified identity replacement. Account creation now writes the identity, registration ID, signed EC pre-key, signed Kyber1024 pre-key, and initial 100 OPKs atomically; the desktop can create, open, and activate that local account. The two-peer harness passes against the pinned libsignal revision using UUIDv8-mapped addresses and encrypted stores: it establishes a Kyber1024-backed session, rejects tampering, replay, wrong sender, and wrong outer kind, closes and reopens account handles, then continues the ratchet in both directions. The relay key-directory tests also prove concurrent OPK claims return each key at most once and reject consumed-key reuse. The current Windows run passes all 16 workspace tests and builds the workspace.
+
+This is local test evidence only. OPK claims are not exposed through an authenticated relay API; cryptographic key material in public bundles still needs client-side verification before session setup. Corrupt/partial database recovery, account migration/deletion, Linux/macOS keyring behavior, and CI on other operating systems remain unverified. The desktop provides local account setup but not peer-verification UI, and no messaging route is enabled.

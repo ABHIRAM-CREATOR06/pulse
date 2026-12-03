@@ -6,12 +6,23 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+aes-gcm-siv = "0.12.1"
+async-trait = "0.1.92"
+hmac = "0.13.0"
+futures-executor = "0.3.32"
+hex = "0.4.3"
+keyring = { version = "=4.2.0", default-features = false, features = ["v1"] }
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "b248c7c0fff748b3a105cdd224e9205144996b6c" }
+rand = "0.9.5"
 regex.workspace = true
 reqwest.workspace = true
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 serde.workspace = true
 serde_json = "1.0.154"
+sha2 = "0.11.3"
+thiserror = "2.0.21"
+zeroize = "1.9.2"
 
 [dev-dependencies]
-rand = "0.9.4"
+tempfile = "3.27.0"
 tokio.workspace = true

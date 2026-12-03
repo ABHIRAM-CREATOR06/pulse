@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** Pulse is not ready for messaging. The current desktop app is a local DLP preview with an optional, read-only AT Protocol handle lookup. Accounts, durable cryptographic storage, relay messaging, and file transfer are not available yet.
+> **Development status:** Pulse is not ready for messaging. The current desktop app is a local DLP preview with an optional, read-only AT Protocol handle lookup. Encrypted account storage and the libsignal adapter are implemented in the Rust core and exercised by tests, but account setup, contacts, relay messaging, and file transfer are not connected to the desktop app.
 
 ## What is Pulse?
 
@@ -21,7 +21,7 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.
 - Session opt-in, read-only AT Protocol handle resolution. A result is a public DID hint, not a trusted messaging identity; the resolver sees the requested public handle and the client's IP address.
 - Loopback relay shell with `GET /healthz` on `127.0.0.1:3000`.
-- A Windows-verified, test-only two-peer libsignal harness for post-quantum session setup, two-way exchange, ratchet continuation, and rejection of tampering, replay, a wrong sender address, and a wrong message kind.
+- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; and a SQLite relay key directory with single-use atomic pre-key claims. Windows tests exercise these pieces and a two-peer post-quantum session across store reopen. They are not wired into the desktop messaging flow or exposed through authenticated relay routes.
 
 ## Build and run
 
@@ -59,7 +59,7 @@ The server can bind to another address with `PULSE_BIND_ADDR`. Keep it on loopba
 
 ## Security gates before messaging
 
-Message routes stay disabled until Pulse has a reviewed wire contract, a durable encrypted store with atomic cross-store updates, and passing recovery and failure tests. The remaining protocol gate includes persistent ratchet continuation, one-time pre-key claim concurrency, account isolation, identity-change handling, corrupt-state fail-closed behavior, and Windows, Linux, and macOS builds. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the full acceptance criteria and current evidence.
+Message routes stay disabled until Pulse has a reviewed wire contract and completes the remaining recovery and failure gates. The Windows harness proves encrypted persistent ratchet continuation, route-to-ACI mapping, explicit fingerprint trust, and atomic single-use key claims. Open work includes authenticated registration/claim routes, desktop account and peer-verification flows, corrupt-state recovery, and Linux/macOS builds. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the full acceptance criteria and current evidence.
 
 ## Brand tokens
 
