@@ -16,9 +16,9 @@ Status: accepted (2026-12-03)
 
 Context: the whole-app migration analysis recommends Axum as the partial replacement for Express. Tokio provides the async runtime required by Axum and the planned WebSocket relay.
 
-Decision: use Axum 0.8 and Tokio for the Rust server. Start with a loopback bind address and require an explicit environment setting to expose another interface.
+Decision: use Axum 0.8 and Tokio for the Rust server. Bind to loopback only until the service has a reviewed TLS deployment; remote access must go through a TLS reverse proxy.
 
-Consequences: HTTP middleware and route behavior still need to be implemented and characterized. This decision does not assert Express compatibility.
+Consequences: HTTP middleware and route behavior still need to be characterized. The server rejects non-loopback `PULSE_BIND_ADDR` values. This decision does not assert Express compatibility.
 
 ## ADR-003: Keep the first executable slice non-messaging
 
@@ -26,9 +26,9 @@ Status: accepted (2026-12-03)
 
 Context: the libsignal runtime spike did not run because the current build environment lacks `protoc`; the AT Protocol spike was read-only. The revised architecture prohibits production messaging before the crypto, store, and wire contracts are verified.
 
-Decision: the first binary serves health status only. Do not add plaintext or placeholder crypto message routes.
+Decision: keep mailbox and message-delivery routes disabled until the protocol and persistence gates pass. Health, authentication, and public-key directory endpoints are allowed; never add plaintext or placeholder crypto message routes.
 
-Consequences: the scaffold is not a usable chat product yet. Messaging work remains blocked on verified libsignal integration and a revised protocol specification.
+Consequences: the scaffold is not a usable automated chat product yet. Local libsignal messaging and authenticated key discovery exist, while mailbox delivery remains open.
 
 ## ADR-004: AT Protocol remains optional and read-only in this slice
 
@@ -89,3 +89,23 @@ Context: silent trust-on-first-use or automatic identity replacement would let a
 Decision: compute version 2 display fingerprints with 5,200 iterations through the pinned libsignal fingerprint API. Store reads report unknown or changed identities as untrusted. Session callbacks cannot add or replace a peer key; the account transaction accepts a key only when the supplied display fingerprint matches exactly. The desktop contact flow displays the value, requires an out-of-band comparison acknowledgement, and passes the exact confirmed value to the encrypted account transaction.
 
 Consequences: first-contact session setup and changed-key communication fail closed unless a caller performs the verification step. The core and desktop flow are implemented; the core comparison and persistence behavior is covered by a local test. Peer-to-peer contact exchange remains manual and there is no network message route.
+
+## ADR-010: Authenticate relay devices with libsignal XEdDSA challenges
+
+Status: accepted (2026-12-03)
+
+Context: the relay needs proof of route/device ownership without adding an unrelated signing identity or treating a DID as a trust anchor.
+
+Decision: issue a 32-byte random challenge with a 120-second expiry. The device signs a domain-separated transcript containing its 32-byte route, device ID, challenge, and expiry with its existing libsignal identity key. Consume challenges atomically before proof validation. Store only hashes of the challenge nonce and bearer token. Bearer tokens last 15 minutes and rotate per device.
+
+Consequences: bootstrap registration is first-writer-wins for high-entropy route IDs and limited to device 1. Multi-device authorization, account recovery/deletion, IP-level rate limits, and TLS termination remain separate work. Invalid proof attempts cannot reuse a challenge.
+
+## ADR-011: Require authenticated access to relay key operations
+
+Status: accepted (2026-12-03)
+
+Context: signed bundles and one-time pre-keys are public key material, but unauthenticated registration and claims permit route squatting and OPK draining.
+
+Decision: require an active bearer token for bundle reads, bundle refreshes, and OPK claims. Registration requires a valid identity-signed challenge; the identity key is immutable after first registration. Bundle signatures and key encodings are verified before persistence, and OPK claims remain atomic.
+
+Consequences: a client must bootstrap/refresh a session before using the key directory. The desktop does not yet call these endpoints, and automated message delivery is not implemented.

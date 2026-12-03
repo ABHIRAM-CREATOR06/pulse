@@ -53,7 +53,7 @@ These are feasibility observations, not a security review or production readines
 - Tamper/replay rejection through the adapter: **passed** on Windows.
 - Fingerprint comparison and explicit trust/replacement behavior: **passed** in local tests.
 - SPQR-backed session state persistence: **passed** across vault close/reopen on Windows.
-- Latest Windows MSVC checkpoint after adding relay-auth proof signing: **21 workspace tests passed** (18 core, 3 app); workspace build and formatting check passed. The UI was compile-checked, not manually exercised in a desktop session. The relay proof is not an HTTP authentication system; challenge persistence, expiry/replay handling, and tokens remain unimplemented.
+- Latest Windows MSVC checkpoint after adding relay authentication and key-directory routes: **27 workspace tests passed** (18 core, 9 app); workspace build, formatting, and diff checks passed. The UI was compile-checked, not manually exercised in a desktop session. Auth service persistence and route construction are tested, but HTTP handlers have not yet been exercised with request-level tests and the desktop is not connected to them.
 - Linux/macOS/Windows build matrix: **not passed**.
 - License/API risk: source and license identified; distribution counsel review **open**.
 

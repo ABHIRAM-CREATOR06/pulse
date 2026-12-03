@@ -7,13 +7,13 @@
 
 
 
-> **Development status:** Pulse is not ready for network messaging. The desktop supports local accounts, safety-number verified contacts, and experimental manual exchange of encrypted envelopes. There is no authenticated relay account or automatic message delivery, and file transfer is not implemented.
+> **Development status:** Relay device authentication and authenticated key discovery are implemented, but the desktop is not yet connected to the relay and there is no mailbox delivery. The desktop still exchanges encrypted envelopes manually. Do not use this build for sensitive communications.
 
 ## What is Pulse?
 
 Pulse is a native desktop messaging project built with Rust. It is a new protocol design informed by Halonyx; it is not wire-compatible with Halonyx's JavaScript clients. The relay is intended to handle encrypted payloads and opaque routing metadata, while message content and DLP scanning stay on the client.
 
-The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsignal) at commit [`b248c7c0fff748b3a105cdd224e9205144996b6c`](https://github.com/signalapp/libsignal/tree/b248c7c0fff748b3a105cdd224e9205144996b6c). No end-to-end security claim is made: the desktop can encrypt and decrypt locally verified envelopes for manual copy/paste transfer, while the relay has no messaging endpoint and cross-platform durable-store recovery gates remain open.
+The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsignal) at commit [`b248c7c0fff748b3a105cdd224e9205144996b6c`](https://github.com/signalapp/libsignal/tree/b248c7c0fff748b3a105cdd224e9205144996b6c). No end-to-end security claim is made: local encrypted exchange works, and the relay authenticates registered devices and atomically claims pre-keys, but automated message delivery and cross-platform durable-store recovery remain open.
 
 ## Available in this build
 
@@ -22,7 +22,7 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 - Experimental manual message exchange: share a versioned signed public bundle without OPKs, verify its identity, establish a post-quantum session, scan text with DLP, then copy/paste encrypted envelopes. Local history is encrypted in the account vault; there is no automated relay transport.
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.
 - Session opt-in, read-only AT Protocol handle resolution. A result is a public DID hint, not a trusted messaging identity; the resolver sees the requested public handle and the client's IP address.
-- Loopback relay shell with `GET /healthz` on `127.0.0.1:3000`.
+- Loopback relay with signed single-device registration, one-use XEdDSA challenge authentication, rotating bearer sessions, authenticated key publication/discovery, and atomic one-time pre-key claims. It has no mailbox/message endpoint. `PULSE_RELAY_DB` selects its local SQLite store; default data is kept outside the repo.
 - Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; a SQLite relay key directory with single-use atomic pre-key claims; and core APIs for trusted post-quantum session setup plus encrypted versioned envelopes and local history. Windows tests exercise two-peer message exchange across vault reopen. Network transport is not implemented; manual envelope copy/paste is experimental and no cross-platform security claim is made.
 
 ## Build and run
@@ -34,14 +34,14 @@ cd rust
 cargo run -p pulse-desktop
 ```
 
-Run the loopback health service in a separate terminal:
+Run the loopback relay in a separate terminal:
 
 ```powershell
 cd rust
 cargo run -p pulse-app
 ```
 
-The server can bind to another address with `PULSE_BIND_ADDR`. Keep it on loopback unless you have configured and reviewed a secure deployment.
+The relay accepts loopback `PULSE_BIND_ADDR` values only. To expose it remotely, place a TLS reverse proxy in front of the loopback listener, configure transport-level rate limiting, and review deployment hardening first. Set `PULSE_RELAY_DB` to change the local SQLite path.
 
 ## Project map
 
@@ -49,7 +49,7 @@ The server can bind to another address with `PULSE_BIND_ADDR`. Keep it on loopba
 | --- | --- |
 | [`rust/desktop`](rust/desktop) | Native desktop client |
 | [`rust/core`](rust/core) | Shared DLP, AT Protocol lookup, and pinned libsignal integration boundary |
-| [`rust/app`](rust/app) | Axum relay shell and health endpoint |
+| [`rust/app`](rust/app) | Authenticated Axum relay API and transactional key directory |
 | [`rust/PROTOCOL.md`](rust/PROTOCOL.md) | Protocol draft, open decisions, and required security gates |
 | [`rust/DECISIONS.md`](rust/DECISIONS.md) | Architecture decisions |
 | [`docs/SPEC.md`](docs/SPEC.md) | Legacy Halonyx behavior reference |
@@ -61,7 +61,7 @@ The server can bind to another address with `PULSE_BIND_ADDR`. Keep it on loopba
 
 ## Security gates before messaging
 
-Message routes stay disabled until Pulse has a reviewed wire contract and completes the remaining recovery and failure gates. The Windows harness proves encrypted persistent ratchet continuation, route-to-ACI mapping, explicit fingerprint trust, and atomic single-use key claims. Open work includes authenticated registration/claim routes, corrupt-state recovery, and Linux/macOS builds. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the full acceptance criteria and current evidence.
+Mailbox routes stay disabled until Pulse has a reviewed delivery contract and completes the remaining recovery and cross-platform gates. The Windows harness proves encrypted persistent ratchet continuation, explicit fingerprint trust, signed device registration, challenge replay rejection, token rotation/revocation, and atomic single-use key claims. The current relay API is not connected to the desktop. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for acceptance criteria and evidence.
 
 ## Brand tokens
 

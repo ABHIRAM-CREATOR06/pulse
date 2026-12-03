@@ -1,7 +1,6 @@
 //! Transactional storage for public device bundles and single-use pre-keys.
 //!
-//! This module is intentionally not exposed through HTTP until relay account
-//! authentication and device authorization are implemented.
+//! The HTTP layer exposes these operations only after relay authentication.
 
 use std::{
     path::{Path, PathBuf},

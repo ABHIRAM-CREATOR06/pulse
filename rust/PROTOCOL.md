@@ -38,13 +38,27 @@ Mailbox retention and caps should preserve the existing seven-day expiry and fin
 - A sender fetches one recipient device bundle and claims its one-time pre-key atomically in a relay transaction. A pre-key may be returned to at most one successful claimant.
 - The relay never publishes one-time pre-keys in an AT Protocol repository. A last-resort Kyber pre-key must follow libsignal's base-key reuse rules and may not be deleted as if it were one-time.
 - The sender constructs the exact pinned `libsignal_protocol::PreKeyBundle`, calls `initiate_session`, then encrypts the first payload. The receiver processes the serialized pre-key message before ordinary signal messages.
-- Bundle generation, serialization, signing, expiration, refill thresholds, and device registration schema are not specified yet.
+- `PublicDeviceBundle` version 1 is the device key-directory schema. Clients sign the EC and Kyber signed pre-keys with the device identity, and the relay verifies those signatures and validates public-key encodings. The first release registers device 1 only; multi-device enrollment is not supported.
 
-## Relay device authentication draft
+## Relay device authentication
 
-Relay requests will use a short-lived, one-use server challenge signed by the device's existing libsignal identity key with libsignal XEdDSA. The signed transcript is the ASCII domain `pulse-relay-auth-v1` followed by NUL, the 32 raw bytes decoded from the lowercase hexadecimal `hashedUsid`, the device ID as unsigned 32-bit big-endian, a 32-byte random challenge, and the challenge expiry as unsigned 64-bit Unix milliseconds. The server verifies the signature against the identity key already registered for that route/device; expiry, route, and device are all signature-bound. The challenge store must consume a challenge atomically before granting a short-lived bearer token, including on invalid proof, so replay cannot create another token.
+Relay authentication uses a short-lived, one-use server challenge signed by the device's existing libsignal identity key with libsignal XEdDSA. The signed transcript is the ASCII domain `pulse-relay-auth-v1` followed by NUL, the 32 raw bytes decoded from lowercase hexadecimal `hashedUsid`, the device ID as unsigned 32-bit big-endian, a 32-byte random challenge, and the challenge expiry as unsigned 64-bit Unix milliseconds. The challenge store persists only SHA-256(nonce), route, device, and expiry. Challenges expire after 120 seconds; at most four can be active per route/device. It consumes a challenge atomically before validating the proof, including on invalid proof, so replay cannot mint another token.
 
-This is a primitive, not an enabled HTTP authentication flow. The HTTP contract still needs challenge rate limits, token storage/rotation/revocation, TLS deployment requirements, initial route-claim behavior, account deletion, and reviewed device registration semantics. Do not expose key-directory or mailbox routes until those details and their persistence tests are implemented.
+Bootstrap registration proves possession of the new identity key with the same challenge transcript, then stores the signed bundle and initial OPKs. The route is the high-entropy `hashedUsid`, and registration is first-writer-wins: the identity key cannot be replaced through the API. Session creation requires the registered identity and returns a random 32-byte bearer token. Only its SHA-256 hash is stored; a new session replaces the previous token for that device. Tokens expire after 15 minutes and can be revoked by logout. All authentication failures return a generic response.
+
+Implemented endpoints:
+
+| Method and path | Authentication | Behavior |
+| --- | --- | --- |
+| `POST /v1/auth/challenge` | None | Issue a bounded, expiring nonce for a route/device. |
+| `POST /v1/auth/register` | Signed challenge | Register the initial device and its signed public bundle. Device ID must be 1. |
+| `POST /v1/auth/session` | Signed challenge | Create or rotate the short-lived bearer token. |
+| `DELETE /v1/auth/session` | Bearer token | Revoke the current token. |
+| `GET /v1/keys/{route}/{device}` | Bearer token | Read signed device identity/pre-key material without consuming an OPK. |
+| `PUT /v1/keys/self` | Bearer token | Refresh signed pre-keys and publish additional OPKs for the authenticated device. |
+| `POST /v1/keys/{route}/{device}/claim` | Bearer token | Return the public bundle and atomically consume at most one OPK. |
+
+The API caps JSON request bodies at 512 KiB. The service binds only to loopback because it does not terminate TLS; remote deployment requires a TLS reverse proxy and transport-level rate limiting. Relay state is stored in the configured SQLite file (`PULSE_RELAY_DB`, otherwise the OS application-data directory). The server exposes no mailbox or message-delivery endpoint, and the desktop does not yet call these routes. Account recovery/deletion, multi-device enrollment, pre-key expiry/refill policy, and a broader IP-level challenge rate limit remain open.
 
 ## Inner payload
 
@@ -71,10 +85,10 @@ The current read-only resolver displays only a public DID hint. It does not fetc
 
 ## Open protocol decisions
 
-1. Stable UUIDv8 mapping from 256-bit `hashedUsid` to libsignal `ServiceId` and `ProtocolAddress` is implemented as ADR-008 and tested. Account ownership authentication and device authorization remain open.
-2. Account registration, challenge authentication, session tokens, device identifiers, revocation, recovery, and deletion.
+1. Stable UUIDv8 mapping from 256-bit `hashedUsid` to libsignal `ServiceId` and `ProtocolAddress` is implemented as ADR-008 and tested. Relay challenge authentication, single-device registration, session tokens, revocation, and key-directory routes are implemented.
+2. Account recovery/deletion and multi-device enrollment policy.
 3. Exact outer transport schema, message IDs, status acknowledgements, device routing, payload/body size limits, and expiry.
-4. Serialized key bundle schema, key signatures, key rotation, expiry, refill behavior, and atomic one-time/last-resort pre-key claims.
+4. Signed pre-key expiry, key rotation/refill policy, and last-resort Kyber pre-key behavior.
 5. OS-backed encryption for persistent local state on each supported desktop OS and crash-safe atomic writes across all libsignal stores.
 6. Whether initial release supports one device per account or a multi-device account from day one.
 
@@ -86,6 +100,6 @@ Run a two-party protocol harness against the exact pinned libsignal revision. It
 
 `pulse-core::vault` now stores each account's libsignal identity and protocol records in a SQLite database encrypted with AES-256-GCM-SIV. A random per-account key is held by the OS credential store (keyring 4.2.0); a keyed record index hides logical record names. Each protocol operation uses one `BEGIN IMMEDIATE` transaction across sessions, identities, EC pre-keys, signed pre-keys, and Kyber pre-keys. Dropping a failed operation rolls it back.
 
-On Windows MSVC, five vault tests pass for encrypted-at-rest identity records, reopen, rollback, wrong-key rejection, missing-key failure, account key separation, symmetric libsignal fingerprints, explicit first trust, and verified identity replacement. Account creation now writes the identity, registration ID, signed EC pre-key, signed Kyber1024 pre-key, and initial 100 OPKs atomically; the desktop can create, open, and activate that local account. Peer keys can be added as local contacts only after the displayed safety number is compared out of band and confirmed exactly; identity trust and contact data are committed in one encrypted transaction. The local messaging API establishes a session only for a verified contact, validates the signed EC/Kyber keys, and commits ratchet state before exposing an envelope or decrypted plaintext. Local text history is encrypted at rest, bounded, clearable, and committed in the same transaction as each ratchet update. Tests reject untrusted contacts, bad signatures, tampering and replay; they exchange messages in both directions, preserve history across vault reopen, clear it, and continue the ratchet. The relay key-directory tests prove concurrent OPK claims return each key at most once and reject consumed-key reuse. The latest Windows run passes all 19 workspace tests and builds the workspace.
+On Windows MSVC, account and messaging tests cover encrypted-at-rest identity records, reopen, rollback, wrong-key rejection, missing-key failure, account key separation, safety-number trust and replacement, post-quantum ratchet continuation, tampering/replay rejection, and bounded encrypted history. Relay tests cover signed bootstrap registration, challenge expiry/replay/bounds, token rotation/revocation, signed bundle validation, authenticated directory operations, and atomic OPK claims. The latest workspace run passes 27 tests (18 core, 9 app), and the workspace builds. The HTTP route table is constructed in a test; endpoint-level HTTP requests are not yet exercised.
 
-This is local test evidence only. Copied public bundles omit one-time pre-keys; OPK claims are not exposed through an authenticated relay API. Local message history is stored inside the encrypted per-account vault and commits atomically with ratchet changes; it is bounded and clearable per conversation. Corrupt/partial database recovery, account migration/deletion, Linux/macOS keyring behavior, and CI on other operating systems remain unverified. The desktop can exchange encrypted envelopes manually after local safety-number verification, but no network messaging route is enabled.
+This is local test evidence only. Manually exported bundles omit one-time pre-keys; authenticated claims return at most one OPK, and the client adapter uses it to initialize libsignal. Local message history is stored inside the encrypted per-account vault and commits atomically with ratchet changes; it is bounded and clearable per conversation. Corrupt/partial database recovery, account migration/deletion, Linux/macOS keyring behavior, and hosted CI on other operating systems remain unverified. The desktop can exchange envelopes manually; no mailbox/message route is enabled.

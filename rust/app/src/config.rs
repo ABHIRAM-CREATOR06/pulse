@@ -12,6 +12,11 @@ impl Settings {
         let bind_addr = env::var("PULSE_BIND_ADDR").unwrap_or_else(|_| DEFAULT_BIND_ADDR.into());
         let bind_addr = SocketAddr::from_str(&bind_addr)
             .map_err(|error| format!("invalid PULSE_BIND_ADDR: {error}"))?;
+        if !bind_addr.ip().is_loopback() {
+            return Err(
+                "PULSE_BIND_ADDR must be loopback; expose Pulse through a TLS reverse proxy".into(),
+            );
+        }
         let database_path = match env::var_os("PULSE_RELAY_DB") {
             Some(path) => PathBuf::from(path),
             None => default_database_path()?,

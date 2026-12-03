@@ -8,10 +8,10 @@ Build the Rust Pulse server and client from the Phase 0 Halonyx behavior invento
 
 | Unit | State | Notes |
 | --- | --- | --- |
-| Rust server entry point | done | Axum startup, loopback default, graceful Ctrl+C, `GET /healthz`; workspace build passes on Windows MSVC. |
-| Config | done | `PULSE_BIND_ADDR`; validated as a socket address. |
+| Rust server entry point | in progress | Axum startup, loopback-only bind, graceful Ctrl+C, health and authenticated key-directory routes; no mailbox endpoint. |
+| Config | done | Loopback-only `PULSE_BIND_ADDR` and OS-local `PULSE_RELAY_DB`; rejects direct non-loopback HTTP. |
 | Cryptographic adapter and stores | in progress | Pinned libsignal adapter, encrypted SQLite/keyring vault, UUIDv8 route mapping, and explicit libsignal safety-number verification are implemented. Windows tests prove mapped-address exchange and ratchet recovery across reopen. Cross-platform and corruption gates remain. |
-| Relay key directory | in progress | SQLite bundle storage and single-use atomic OPK claims are implemented and concurrency-tested; no HTTP route until account authentication is specified. |
+| Relay key directory | in progress | Authenticated HTTP registration, bundle reads/updates, and atomic OPK claims are implemented. One device per route; mailbox delivery remains open. |
 | AT Protocol identity/discovery | in progress | Session opt-in handle-to-DID lookup exists. It does not validate a DID document, link an account, fetch keys, or publish records. |
 | Shared client core | in progress | DLP scanner and custom rules are implemented; DLP settings persist. Read-only ATProto handle resolution is in `pulse-core::atproto`. Local accounts persist verified contacts and trust only exact libsignal safety-number matches. |
 | Native desktop client | in progress | Chats, DLP preview/scanning, AT Protocol lookup, local account setup, verified contacts, and Settings. It supports experimental manual encrypted-envelope exchange after out-of-band safety-number verification; network transport remains open. |
@@ -19,15 +19,16 @@ Build the Rust Pulse server and client from the Phase 0 Halonyx behavior invento
 
 ## Accepted decisions
 
-See [DECISIONS.md](DECISIONS.md). The server still exposes only its health endpoint; the crypto vault and relay key directory are not connected to network routes. The desktop can exchange encrypted envelopes manually but has no automated chat transport. No end-to-end security claim is made.
+See [DECISIONS.md](DECISIONS.md). Relay authentication uses signed XEdDSA challenges and short-lived bearer tokens; only key-directory routes are enabled, and those routes are not yet connected to the desktop. The desktop can exchange encrypted envelopes manually but has no automated chat transport. No end-to-end security claim is made.
 
 ## Next work
 
-1. Complete protocol hardening: cross-platform vault builds, OPK claim route authentication, identity-change review UI, and corrupt-state recovery. Keep message routes disabled until all security gates pass.
-2. Define account registration, mailbox envelope, sender authentication, retention, and client/server boundaries against the storage primitives.
-3. Implement persistence and relay routes only against that reviewed specification.
-4. Implement DID document resolution and bidirectional handle confirmation before using a DID beyond display. Keep AT Protocol record publishing behind its separate authorization and prekey-claim gates.
+1. Integrate the relay API into the desktop: register the local bundle, authenticate, publish/refill OPKs, claim peer bundles, and establish sessions only after local safety-number verification.
+2. Define mailbox envelope, idempotency/acknowledgements, ordering, retention, and client/server boundaries; keep delivery routes disabled until reviewed and tested.
+3. Implement persistent mailbox delivery plus a desktop inbox/outbox client against that contract.
+4. Complete corrupt-state recovery and run Windows, Linux, and macOS vault/keyring/session tests before enabling message delivery.
+5. Implement DID document resolution and bidirectional handle confirmation before using a DID beyond display. Keep AT Protocol record publishing behind its separate authorization and prekey-claim gates.
 
 ## Checkpoint
 
-Desktop milestone remains incomplete. The latest Windows MSVC checkpoint passed all 21 workspace tests (18 core, 3 app) and the workspace build. Core messaging APIs establish sessions only for verified contacts, validate signed EC and Kyber keys with libsignal, and commit ratchets before exposing ciphertext or plaintext. Encrypted local history commits atomically with each ratchet update and is bounded/clearable. Tests cover ciphertext tamper/replay rejection, both directions, history persistence/clear, and continuation after vault reopen. Relay key-directory tests cover atomic OPK claiming and consumed-key rejection. A Windows/macOS/Linux GitHub Actions workflow now runs formatting, tests, and builds; hosted runs are pending. The domain-separated XEdDSA relay challenge proof is implemented and tested, but it has no HTTP challenge/token lifecycle yet. Message routes remain disabled; authenticated relay endpoints, corrupt-state recovery, and ATProto write authorization remain open.
+Desktop milestone remains incomplete. Core messaging APIs establish sessions only for verified contacts, validate signed EC/Kyber bundles, use a claimed OPK when provided, and commit ratchets before exposing ciphertext or plaintext. Relay APIs now support signed single-device registration, persisted one-use challenges, 15-minute token rotation/revocation, authenticated key publication and reads, and atomic OPK claims. The latest Windows MSVC run passed 27 workspace tests (18 core, 9 app), formatting, and workspace build; tests cover the auth store but only construct, rather than exercise, HTTP handlers. Relay APIs are not connected to the desktop. Mailbox semantics/delivery, corrupt-state recovery, cross-platform verification, and ATProto write authorization remain open. A Windows/macOS/Linux GitHub Actions workflow is present; hosted runs are pending.

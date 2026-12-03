@@ -6,7 +6,7 @@ use std::{
 };
 
 use pulse_core::{
-    account::{PublicDeviceBundle, validate_public_device_bundle},
+    account::{PublicDeviceBundle, PublicOneTimePreKey, validate_public_device_bundle},
     relay_auth::verify_auth_challenge,
 };
 use rand::{TryRngCore, rngs::OsRng};
@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 use crate::key_directory::{
-    ClaimedBundle, DeviceBundle, KeyDirectory, KeyDirectoryError, OneTimePreKey, SignedKey,
+    DeviceBundle, KeyDirectory, KeyDirectoryError, OneTimePreKey, SignedKey,
 };
 
 const CHALLENGE_TTL_MS: u64 = 120_000;
@@ -115,6 +115,8 @@ impl RelayAuthStore {
         let expires_at_unix_ms = now_ms
             .checked_add(CHALLENGE_TTL_MS)
             .ok_or(RelayAuthError::Clock)?;
+        let now_sql = sqlite_timestamp(now_ms)?;
+        let expiry_sql = sqlite_timestamp(expires_at_unix_ms)?;
         if device_id != 1 {
             return Err(RelayAuthError::InvalidRequest);
         }
@@ -130,7 +132,7 @@ impl RelayAuthStore {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
             "DELETE FROM relay_challenges WHERE expires_at_ms <= ?1",
-            [now_ms],
+            [now_sql],
         )?;
         let pending: u32 = transaction.query_row(
             "SELECT COUNT(*) FROM relay_challenges WHERE route_id = ?1 AND device_id = ?2",
@@ -143,12 +145,7 @@ impl RelayAuthStore {
         transaction.execute(
             "INSERT INTO relay_challenges(nonce_hash, route_id, device_id, expires_at_ms)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                nonce_hash.as_slice(),
-                route_id,
-                device_id,
-                expires_at_unix_ms
-            ],
+            params![nonce_hash.as_slice(), route_id, device_id, expiry_sql],
         )?;
         transaction.commit()?;
         Ok(Challenge {
@@ -212,6 +209,7 @@ impl RelayAuthStore {
         let expires_at_unix_ms = now_ms
             .checked_add(SESSION_TTL_MS)
             .ok_or(RelayAuthError::Clock)?;
+        let expiry_sql = sqlite_timestamp(expires_at_unix_ms)?;
         let mut token = [0u8; 32];
         OsRng
             .try_fill_bytes(&mut token)
@@ -220,18 +218,17 @@ impl RelayAuthStore {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute(
+            "DELETE FROM relay_sessions WHERE expires_at_ms <= ?1",
+            [sqlite_timestamp(now_ms)?],
+        )?;
+        transaction.execute(
             "DELETE FROM relay_sessions WHERE route_id = ?1 AND device_id = ?2",
             params![route_id, device_id],
         )?;
         transaction.execute(
             "INSERT INTO relay_sessions(route_id, device_id, token_hash, expires_at_ms)
              VALUES (?1, ?2, ?3, ?4)",
-            params![
-                route_id,
-                device_id,
-                token_hash.as_slice(),
-                expires_at_unix_ms
-            ],
+            params![route_id, device_id, token_hash.as_slice(), expiry_sql],
         )?;
         transaction.commit()?;
         Ok(SessionToken {
@@ -246,12 +243,13 @@ impl RelayAuthStore {
         now_ms: u64,
     ) -> Result<RelayPrincipal, RelayAuthError> {
         let token_hash = Sha256::digest(token);
+        let now_sql = sqlite_timestamp(now_ms)?;
         let connection = self.connection()?;
         connection
             .query_row(
                 "SELECT route_id, device_id FROM relay_sessions
                  WHERE token_hash = ?1 AND expires_at_ms > ?2",
-                params![token_hash.as_slice(), now_ms],
+                params![token_hash.as_slice(), now_sql],
                 |row| {
                     Ok(RelayPrincipal {
                         route_id: row.get(0)?,
@@ -270,14 +268,6 @@ impl RelayAuthStore {
             [token_hash.as_slice()],
         )?;
         Ok(())
-    }
-
-    pub fn claim_bundle(
-        &self,
-        route_id: &str,
-        device_id: u32,
-    ) -> Result<Option<ClaimedBundle>, RelayAuthError> {
-        Ok(self.key_directory.claim_bundle(route_id, device_id)?)
     }
 
     pub fn claim_public_bundle(
@@ -367,7 +357,7 @@ impl RelayAuthStore {
         let nonce_hash = Sha256::digest(nonce);
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let stored: Option<(String, u32, u64)> = transaction
+        let stored: Option<(String, u32, i64)> = transaction
             .query_row(
                 "SELECT route_id, device_id, expires_at_ms FROM relay_challenges
                  WHERE nonce_hash = ?1",
@@ -382,6 +372,7 @@ impl RelayAuthStore {
         transaction.commit()?;
         let (stored_route, stored_device, expiry) =
             stored.ok_or(RelayAuthError::InvalidChallenge)?;
+        let expiry = u64::try_from(expiry).map_err(|_| RelayAuthError::InvalidChallenge)?;
         if stored_route != route_id || stored_device != device_id || expiry <= now_ms {
             return Err(RelayAuthError::InvalidChallenge);
         }
@@ -393,6 +384,10 @@ impl RelayAuthStore {
         connection.busy_timeout(Duration::from_secs(10))?;
         Ok(connection)
     }
+}
+
+fn sqlite_timestamp(timestamp: u64) -> Result<i64, RelayAuthError> {
+    i64::try_from(timestamp).map_err(|_| RelayAuthError::Clock)
 }
 
 fn directory_bundle(bundle: &PublicDeviceBundle) -> (DeviceBundle, Vec<OneTimePreKey>) {

@@ -490,6 +490,7 @@ mod tests {
         account::{create_vault, load_public_bundle},
         vault::SignalVault,
     };
+    use libsignal_protocol::{PreKeyId, PreKeyStore};
     use std::path::Path;
 
     fn account(root: &Path, usid: &str, key: u8) -> LocalAccount {
@@ -570,6 +571,19 @@ mod tests {
             bob.decrypt_from(&alice_usid, &first)
                 .expect("decrypt valid message after rejecting tampering"),
             b"encrypted hello"
+        );
+        let transaction = bob
+            .vault
+            .begin_signal_transaction()
+            .expect("inspect consumed one-time pre-key");
+        let stores = transaction.stores();
+        let prekey_was_consumed =
+            futures_executor::block_on(stores.pre_keys.get_pre_key(PreKeyId::from(1))).is_err();
+        drop(stores);
+        transaction.commit().expect("commit pre-key inspection");
+        assert!(
+            prekey_was_consumed,
+            "the claimed one-time pre-key is consumed"
         );
         assert!(bob.decrypt_from(&alice_usid, &first).is_err());
         assert_eq!(
