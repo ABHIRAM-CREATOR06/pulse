@@ -1,8 +1,15 @@
 //! Blocking relay API client for use from desktop worker threads.
 
-use std::{io::Read, net::IpAddr, str::FromStr, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    io::Read,
+    net::IpAddr,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
-use reqwest::{StatusCode, Url, blocking::{Client, Response}};
+use reqwest::{
+    StatusCode, Url,
+    blocking::{Client, Response},
+};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -84,7 +91,8 @@ impl RelayClient {
         account: &LocalAccount,
     ) -> Result<RelaySession, RelayClientError> {
         let challenge = self.issue_challenge(account.hashed_usid())?;
-        let signature = account.sign_relay_challenge(&challenge.nonce, challenge.expires_at_unix_ms)?;
+        let signature =
+            account.sign_relay_challenge(&challenge.nonce, challenge.expires_at_unix_ms)?;
         let response = self
             .client
             .post(self.endpoint("/v1/auth/register"))
@@ -100,7 +108,8 @@ impl RelayClient {
 
     pub fn login(&self, account: &LocalAccount) -> Result<RelaySession, RelayClientError> {
         let challenge = self.issue_challenge(account.hashed_usid())?;
-        let signature = account.sign_relay_challenge(&challenge.nonce, challenge.expires_at_unix_ms)?;
+        let signature =
+            account.sign_relay_challenge(&challenge.nonce, challenge.expires_at_unix_ms)?;
         let response = self
             .client
             .post(self.endpoint("/v1/auth/session"))
