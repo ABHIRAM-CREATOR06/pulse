@@ -1097,6 +1097,48 @@ mod tests {
     }
 
     #[test]
+    fn tampered_encrypted_record_fails_closed_without_reinitializing_account() {
+        let directory = tempfile::tempdir().expect("temporary vault directory");
+        let vault = test_vault(directory.path(), "corrupt-account", 0x73);
+        let mut rng = StdRng::seed_from_u64(0xC0_77);
+        vault
+            .create_account(IdentityKeyPair::generate(&mut rng), 73)
+            .expect("create account");
+
+        let codec = RecordCodec::new(vault.account_id.clone(), Zeroizing::new([0x73; 32]))
+            .expect("create test record codec");
+        let identity_record_id = codec
+            .record_id("identity", "local-key-pair")
+            .expect("derive identity record ID");
+        let connection = Connection::open(vault.database_path()).expect("open vault database");
+        let mut encrypted: Vec<u8> = connection
+            .query_row(
+                "SELECT encrypted_value FROM encrypted_records WHERE record_id = ?1",
+                [&identity_record_id],
+                |row| row.get(0),
+            )
+            .expect("read encrypted identity record");
+        let last_byte = encrypted.last_mut().expect("encrypted record is nonempty");
+        *last_byte ^= 0x80;
+        connection
+            .execute(
+                "UPDATE encrypted_records SET encrypted_value = ?1 WHERE record_id = ?2",
+                rusqlite::params![encrypted, identity_record_id],
+            )
+            .expect("tamper encrypted record");
+        drop(connection);
+
+        assert!(matches!(
+            vault.begin_signal_transaction(),
+            Err(VaultError::InvalidEncryptedState)
+        ));
+        assert!(matches!(
+            vault.create_account(IdentityKeyPair::generate(&mut rng), 74),
+            Err(VaultError::AlreadyInitialized)
+        ));
+    }
+
+    #[test]
     fn peer_identity_requires_matching_safety_number_and_explicit_replacement() {
         let directory = tempfile::tempdir().expect("temporary vault directory");
         let vault = test_vault(directory.path(), "account", 4);
