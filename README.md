@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, and an encrypted relay mailbox are implemented. The Windows workspace suite passes 37 tests, including bidirectional encrypted delivery between two clients, malformed message rejection, tamper and partial-state fail-closed coverage, and concurrent queue-limit checks; macOS/Linux reruns remain pending. Do not use this build for sensitive communications.
+> **Development status:** The Rust desktop client supports local accounts, safety-number verified contacts, relay sign-in, one-time pre-key replenishment, and encrypted mailbox send/receive. The Windows workspace suite passes 37 tests, covering two-client encrypted delivery, malformed-message rejection, queue limits, and fail-closed vault recovery. GitHub Actions passed on Windows, macOS, and Ubuntu for the preceding code commit; CI for the latest setup-script commit is running. Signed-prekey and Kyber-prekey rotation and migration/recovery validation remain open. This is an experimental build; do not use it for sensitive communications.
 
 ## What is Pulse?
 
