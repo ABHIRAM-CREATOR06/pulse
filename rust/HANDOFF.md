@@ -27,13 +27,13 @@ cargo run -p pulse-desktop
 
 ## Next implementation gates
 
-1. Extend mailbox tests for invalid message types and account isolation; malformed ciphertext and concurrent queue count limits are now covered.
+1. Extend mailbox tests for broader account isolation and expiry under concurrent traffic; invalid message types, recipient-device isolation, malformed ciphertext, and concurrent queue count limits are now covered.
 2. Implement signed-prekey and Kyber-prekey rotation; define retirement and expiry rules.
 3. Extend fail-closed vault coverage to migration/recovery scenarios, then complete Windows, Linux, and macOS persistence/keyring/session/mailbox runs before remote deployment. Partial database damage is now covered. ATProto record publishing stays disabled; the user authorized read-only validation only.
 
 ## Latest Windows checkpoint
 
-On Windows MSVC, the workspace suite now passes 36 tests (22 core, 14 app), including OPK refill/index recovery, append-publication idempotency, malformed ciphertext rejection, concurrent mailbox queue limits, authenticated HTTP OPK publish/claim, a two-client bidirectional encrypted mailbox exchange, and tampered/partial vault-state fail-closed behavior. `cargo fmt --check` and the full workspace test run pass; the earlier workspace check/build also passed. Hosted cross-platform CI results are tracked on GitHub. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
+On Windows MSVC, the workspace suite now passes 37 tests (22 core, 15 app), including OPK refill/index recovery, append-publication idempotency, invalid message-type and malformed ciphertext rejection, recipient-device isolation, concurrent mailbox queue limits, authenticated HTTP OPK publish/claim, a two-client bidirectional encrypted mailbox exchange, and tampered/partial vault-state fail-closed behavior. `cargo fmt --check` and the full workspace test run pass; the earlier workspace check/build also passed. Hosted cross-platform CI results are tracked on GitHub. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
 
 ## Files to read first
 

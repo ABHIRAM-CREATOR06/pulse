@@ -400,6 +400,34 @@ mod tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn rejects_unknown_ciphertext_message_types() {
+        let directory = tempfile::tempdir().expect("temporary relay database");
+        let auth =
+            RelayAuthStore::open(directory.path().join("relay.sqlite3")).expect("open relay auth");
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open mailbox");
+        let app = router(auth, mailbox);
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                "/v1/messages",
+                serde_json::json!({
+                    "envelope": {
+                        "v": 1,
+                        "id": "01010101010101010101010101010101",
+                        "recipient": "aa".repeat(32),
+                        "recipientDevice": 1,
+                        "kind": "unknown",
+                        "ciphertext": "AQI="
+                    }
+                }),
+            ))
+            .await
+            .expect("reject malformed ciphertext type");
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
     async fn relay_http_registration_login_and_opk_claim_work() {
         let directory = tempfile::tempdir().expect("temporary relay database");
         let auth =

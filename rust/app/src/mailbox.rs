@@ -387,9 +387,13 @@ mod tests {
             .expect("read recipient mailbox");
         assert_eq!(inbox.len(), 1);
         assert_eq!(inbox[0].sender_route, sender);
+        assert!(mailbox.receive(&recipient, 2, 1_003).unwrap().is_empty());
         mailbox
             .acknowledge(&"cc".repeat(32), 1, delivery_id)
             .expect("unrelated device acknowledgement is harmless");
+        mailbox
+            .acknowledge(&recipient, 2, delivery_id)
+            .expect("another recipient device cannot acknowledge this row");
         assert_eq!(mailbox.receive(&recipient, 1, 1_004).unwrap().len(), 1);
         mailbox
             .acknowledge(&recipient, 1, delivery_id)
