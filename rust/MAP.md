@@ -23,7 +23,7 @@ See [DECISIONS.md](DECISIONS.md). Relay authentication uses signed XEdDSA challe
 
 ## Next work
 
-1. Extend relay coverage for queue abuse limits, malformed ciphertext, expiry under concurrent traffic, and account isolation.
+1. Extend relay coverage for invalid message types, account isolation, and expiry under concurrent traffic; malformed ciphertext and concurrent recipient queue count limits are covered.
 2. Add client recovery for invalid/unverified queued messages so a pending item cannot block later inbox pages; finish key rotation and OPK refill.
 3. Extend tamper coverage to partial database recovery/migrations and run Windows, Linux, and macOS vault/keyring/session/mailbox checks before remote deployment.
 4. Implement DID document resolution and bidirectional handle confirmation before using a DID beyond display. Keep AT Protocol record publishing behind its separate authorization gates.

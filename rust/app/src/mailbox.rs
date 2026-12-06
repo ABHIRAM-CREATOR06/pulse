@@ -423,4 +423,54 @@ mod tests {
             .expect("expired message ID can be used again");
         assert_ne!(replacement_id, first_id);
     }
+
+    #[test]
+    fn rejects_malformed_ciphertext_and_enforces_per_device_queue_count() {
+        let directory = tempfile::tempdir().expect("temporary mailbox database");
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open mailbox");
+        let sender = "bb".repeat(32);
+
+        let malformed = envelope(&"00".repeat(16), "not-base64!");
+        assert!(matches!(
+            mailbox.enqueue(&sender, 1, &malformed, 1_000),
+            Err(MailboxError::InvalidEnvelope)
+        ));
+
+        let accepted = std::thread::scope(|scope| {
+            let workers = (0..4)
+                .map(|worker| {
+                    let mailbox = mailbox.clone();
+                    let sender = sender.clone();
+                    scope.spawn(move || {
+                        (0..40)
+                            .filter(|sequence| {
+                                let message =
+                                    envelope(&format!("{:032x}", worker * 40 + sequence), "AQI=");
+                                match mailbox.enqueue(&sender, 1, &message, 1_000) {
+                                    Ok(_) => true,
+                                    Err(MailboxError::Full) => false,
+                                    Err(error) => panic!("unexpected mailbox error: {error}"),
+                                }
+                            })
+                            .count()
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("queue worker completes"))
+                .sum::<usize>()
+        });
+        assert_eq!(accepted, MAX_PENDING_MESSAGES as usize);
+        let overflow = envelope(&"ff".repeat(16), "AQI=");
+        assert!(matches!(
+            mailbox.enqueue(&sender, 1, &overflow, 2_000),
+            Err(MailboxError::Full)
+        ));
+        assert_eq!(
+            mailbox.receive(&"aa".repeat(32), 1, 2_001).unwrap().len(),
+            50
+        );
+    }
 }
