@@ -63,6 +63,7 @@ The relay accepts loopback `PULSE_BIND_ADDR` values only. To expose it remotely,
 | [`docs/SPEC.md`](docs/SPEC.md) | Legacy Halonyx behavior reference |
 | [`docs/PORT_MAP.md`](docs/PORT_MAP.md) | Halonyx-to-Pulse behavior map |
 | [`docs/REVISED_PLAN.md`](docs/REVISED_PLAN.md) | Implementation phases |
+| [`docs/roadmap.md`](docs/roadmap.md) | Completed work and remaining milestones |
 | [`docs/SPIKE_REPORT.md`](docs/SPIKE_REPORT.md) | libsignal and AT Protocol validation evidence |
 | [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md) | Recorded differences from the JavaScript reference |
 | [`pulse_by_halonyx_brand_kit_v2`](pulse_by_halonyx_brand_kit_v2/pulse_by_halonyx_brand_kit/README.md) | Brand guide, logos, icons, and palette |

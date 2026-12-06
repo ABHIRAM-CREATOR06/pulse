@@ -1,0 +1,41 @@
+# Pulse Roadmap
+
+Pulse is an experimental desktop messenger and loopback relay. This roadmap records work present in the repository and the remaining work described by the current protocol draft. Completion here means the capability is implemented or documented; it does not imply production readiness or an end-to-end security guarantee.
+
+## Completed
+
+- [x] Defined the product boundary: a new Rust protocol, not wire-compatible with the Halonyx JavaScript client; desktop first; public discovery off by default.
+- [x] Added the Halonyx behavior inventory, port map, revised plan, spike report, deviation notes, and protocol draft.
+- [x] Integrated libsignal at a pinned source revision, including post-quantum session support and safety-number fingerprints.
+- [x] Implemented encrypted per-account SQLite vault storage, OS credential-store key handling, and transactional protocol-store updates.
+- [x] Built the native eframe/egui desktop shell with local account setup, verified contacts, encrypted history, DLP inspection, and read-only opt-in handle lookup.
+- [x] Implemented relay challenge authentication, device registration, rotating bearer sessions, key publication/discovery, and atomic one-time pre-key claims.
+- [x] Implemented the loopback SQLite mailbox with encrypted-envelope delivery, deduplication, expiry, bounded queues, inbox acknowledgement, and sender/device isolation.
+- [x] Connected desktop relay sign-in, verified-contact session setup, encrypted send/receive, local commit before acknowledgement, unverified-message review/discard, and one-time pre-key replenishment.
+- [x] Added Windows `protoc` setup/test automation and a Windows-tested two-client messaging and vault recovery suite.
+- [x] Added `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, GitHub bug/feature issue forms, and a pull request template.
+
+## In progress
+
+- [ ] Get a clean CI run for the current `main` revision on Windows, macOS, and Ubuntu. The repository documents successful runs for earlier revisions; re-confirm after changes.
+- [ ] Run the same desktop, vault, ratchet, and two-client mailbox scenarios on macOS and Linux, including each platform's keyring behavior.
+- [ ] Expand integrated tests for account isolation, partial/corrupt database recovery and migration, mailbox restart/retry behavior, invalid-message recovery, and client recovery after partial acknowledgement.
+
+## Pending before any remote relay deployment
+
+- [ ] Define signed EC pre-key and signed Kyber pre-key expiry, rotation, replenishment, and last-resort Kyber-key reuse behavior; implement and test the lifecycle.
+- [ ] Complete the remaining mailbox and account-abuse gates, including IP-level challenge/message rate limits and deployment limits.
+- [ ] Complete cross-platform persistence and recovery validation, then review the full threat model and operational hardening.
+- [ ] Deploy only behind TLS termination and transport-level rate limiting after the preceding gates pass. The relay intentionally binds to loopback today.
+
+## Later product work
+
+- [ ] Specify account recovery, account deletion, and multi-device enrollment before implementing those flows.
+- [ ] Implement group messaging using the accepted pairwise fan-out model, including membership changes, partial delivery, retries, and bounded work.
+- [ ] Design encrypted attachment transfer, including chunk integrity, size limits, resume behavior, expiry, and metadata exposure.
+- [ ] If public discovery is pursued, implement DID-document and bidirectional handle verification, signed key binding, explicit public-link consent, and a separate rotating relay address. Keep publishing off by default until lifecycle and privacy behavior are validated.
+- [ ] Define packaging, supported release targets, reproducible release builds, user-facing identity verification/recovery guidance, and ongoing dependency maintenance.
+
+## Current release boundary
+
+The desktop and relay are for local development. The relay is loopback-only, AT Protocol lookup is read-only, and no production release or end-to-end security guarantee is provided. See [the protocol draft](../rust/PROTOCOL.md) for implementation details and gate evidence, and [the revised plan](REVISED_PLAN.md) for the phase plan.
