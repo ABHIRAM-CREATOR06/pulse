@@ -1139,6 +1139,33 @@ mod tests {
     }
 
     #[test]
+    fn partial_database_state_fails_closed_without_reinitialization() {
+        let directory = tempfile::tempdir().expect("temporary vault directory");
+        let vault = test_vault(directory.path(), "partial-account", 0x74);
+        let connection = Connection::open(vault.database_path()).expect("open partial database");
+        connection
+            .execute_batch(
+                "CREATE TABLE encrypted_records (
+                     record_id BLOB PRIMARY KEY NOT NULL,
+                     encrypted_value BLOB NOT NULL
+                 ) WITHOUT ROWID;
+                 INSERT INTO encrypted_records(record_id, encrypted_value) VALUES (X'01', X'02');",
+            )
+            .expect("write an orphaned partial record");
+        drop(connection);
+
+        assert!(matches!(
+            vault.begin_signal_transaction(),
+            Err(VaultError::InvalidEncryptedState)
+        ));
+        let mut rng = StdRng::seed_from_u64(0xA11CE);
+        assert!(matches!(
+            vault.create_account(IdentityKeyPair::generate(&mut rng), 74),
+            Err(VaultError::InvalidEncryptedState)
+        ));
+    }
+
+    #[test]
     fn peer_identity_requires_matching_safety_number_and_explicit_replacement() {
         let directory = tempfile::tempdir().expect("temporary vault directory");
         let vault = test_vault(directory.path(), "account", 4);

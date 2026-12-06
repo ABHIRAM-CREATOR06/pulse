@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, and an encrypted relay mailbox are implemented. The Windows workspace suite passes 35 tests, including bidirectional encrypted delivery between two clients, tamper fail-closed coverage, and concurrent queue-limit checks; macOS/Linux reruns remain pending. Do not use this build for sensitive communications.
+> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, and an encrypted relay mailbox are implemented. The Windows workspace suite passes 36 tests, including bidirectional encrypted delivery between two clients, tamper and partial-state fail-closed coverage, and concurrent queue-limit checks; macOS/Linux reruns remain pending. Do not use this build for sensitive communications.
 
 ## What is Pulse?
 

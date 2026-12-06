@@ -29,11 +29,11 @@ cargo run -p pulse-desktop
 
 1. Extend mailbox tests for invalid message types and account isolation; malformed ciphertext and concurrent queue count limits are now covered.
 2. Implement signed-prekey and Kyber-prekey rotation; define retirement and expiry rules.
-3. Extend fail-closed vault coverage to partial database damage and migration/recovery scenarios, then complete Windows, Linux, and macOS persistence/keyring/session/mailbox runs before remote deployment. ATProto record publishing stays disabled; the user authorized read-only validation only.
+3. Extend fail-closed vault coverage to migration/recovery scenarios, then complete Windows, Linux, and macOS persistence/keyring/session/mailbox runs before remote deployment. Partial database damage is now covered. ATProto record publishing stays disabled; the user authorized read-only validation only.
 
 ## Latest Windows checkpoint
 
-On Windows MSVC, the workspace suite now passes 35 tests (21 core, 14 app), including OPK refill/index recovery, append-publication idempotency, malformed ciphertext rejection, concurrent mailbox queue limits, authenticated HTTP OPK publish/claim, a two-client bidirectional encrypted mailbox exchange, and vault tamper fail-closed behavior. `cargo fmt --check` and the full workspace test run pass; the earlier workspace check/build also passed. Hosted cross-platform CI results are tracked on GitHub. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
+On Windows MSVC, the workspace suite now passes 36 tests (22 core, 14 app), including OPK refill/index recovery, append-publication idempotency, malformed ciphertext rejection, concurrent mailbox queue limits, authenticated HTTP OPK publish/claim, a two-client bidirectional encrypted mailbox exchange, and tampered/partial vault-state fail-closed behavior. `cargo fmt --check` and the full workspace test run pass; the earlier workspace check/build also passed. Hosted cross-platform CI results are tracked on GitHub. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
 
 ## Files to read first
 
