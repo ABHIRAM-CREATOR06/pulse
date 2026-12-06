@@ -1,6 +1,6 @@
 # Pulse protocol draft
 
-Status: design draft. This file is not an interoperability specification. No network message route may be enabled until the libsignal and persistence gates below pass and the open wire fields are reviewed.
+Status: experimental loopback implementation. This file is not an interoperability specification. Mailbox routes are implemented for local development; do not expose them remotely until the cross-platform persistence and mailbox security gates below pass.
 
 ## Accepted product constraints
 
@@ -11,9 +11,9 @@ Status: design draft. This file is not an interoperability specification. No net
 - Initial group delivery uses pairwise fan-out. Group membership and content remain inside each encrypted message.
 - New sessions must use the pinned libsignal revision's post-quantum ratchet. Pulse must not add a silent classical fallback.
 
-## Candidate transport envelope
+## Version 1 transport envelope
 
-The relay needs an outer versioned frame to authenticate the sender, route an opaque message to a device, deduplicate mailbox delivery, and reject incompatible clients. The candidate shape is:
+The outer version 1 frame authenticates the sender through the bearer session, routes an opaque message to a device, deduplicates mailbox submission, and rejects incompatible clients. Its shape is:
 
 ```json
 {
@@ -26,11 +26,11 @@ The relay needs an outer versioned frame to authenticate the sender, route an op
 }
 ```
 
-`kind` is required because the pinned libsignal `CiphertextMessage::serialize()` bytes do not carry a standalone message-type discriminator. Map `CiphertextMessageType::Whisper` to `signal` and `CiphertextMessageType::PreKey` to `prekey`; reject other types on the pairwise route. This field list remains provisional and must be finalized with the client/server store schema. The client must base64-encode the exact bytes returned by `CiphertextMessage::serialize()` without parsing or rewriting libsignal protobufs. The relay rejects plaintext frames, invalid base64, unknown outer versions, oversized bodies, unauthenticated senders, and invalid recipient identifiers. It never logs ciphertext bodies or message text.
+`kind` is required because the pinned libsignal `CiphertextMessage::serialize()` bytes do not carry a standalone message-type discriminator. Map `CiphertextMessageType::Whisper` to `signal` and `CiphertextMessageType::PreKey` to `prekey`; reject other types on the pairwise route. The client base64-encodes the exact bytes returned by `CiphertextMessage::serialize()` without parsing or rewriting libsignal protobufs. The relay validates version, message ID, recipient route/device, base64, and size, but does not inspect libsignal ciphertext. Ciphertext is limited to 96 KiB. The relay does not log message bodies or plaintext.
 
 The sender is established from the authenticated connection; a client-supplied sender field is not trusted. The server adds its authenticated routing identity to delivery metadata. DIDs and USIDs are not placed in message frames. The relay learns the sender/recipient route hashes and timing as unavoidable delivery metadata.
 
-Mailbox retention and caps should preserve the existing seven-day expiry and finite queue behavior unless the reviewed product spec changes them. Delivery must be transactional: a message is either committed once to the recipient mailbox or not accepted. Reconnect delivery is ordered by server acceptance time, with expired rows removed. Server delivery acknowledgement and client acknowledgement fields remain open.
+Delivery is transactional: a message is either committed to the recipient mailbox or not accepted. Duplicate submissions from the same sender device with the same message ID and identical destination/payload return the original delivery ID for seven days, even after acknowledgement. Reusing the ID with different content returns a conflict. Inbox reads return the oldest 50 messages without deleting them. The receiver acknowledges each row only after successful decryption and local vault commit; replayed rows may be acknowledged because their plaintext is already in local history. Unverified or undecryptable messages remain pending and are shown in a desktop review list by abbreviated sender route and device. The user can explicitly discard a row through recipient-scoped acknowledgement; the ciphertext and plaintext are not displayed in this list.
 
 ## Key discovery and session setup
 
@@ -57,8 +57,11 @@ Implemented endpoints:
 | `GET /v1/keys/{route}/{device}` | Bearer token | Read signed device identity/pre-key material without consuming an OPK. |
 | `PUT /v1/keys/self` | Bearer token | Refresh signed pre-keys and publish additional OPKs for the authenticated device. |
 | `POST /v1/keys/{route}/{device}/claim` | Bearer token | Return the public bundle and atomically consume at most one OPK. |
+| `POST /v1/messages` | Bearer token | Validate and queue an encrypted envelope for a registered recipient device; duplicate submission is idempotent for seven days. |
+| `GET /v1/messages` | Bearer token | Read up to 50 oldest pending envelopes for the authenticated device. |
+| `DELETE /v1/messages/{delivery_id}` | Bearer token | Acknowledge a pending row, scoped to the authenticated recipient; repeated acknowledgements succeed. |
 
-The API caps JSON request bodies at 512 KiB. The service binds only to loopback because it does not terminate TLS; remote deployment requires a TLS reverse proxy and transport-level rate limiting. Relay state is stored in the configured SQLite file (`PULSE_RELAY_DB`, otherwise the OS application-data directory). The server exposes no mailbox or message-delivery endpoint, and the desktop does not yet call these routes. Account recovery/deletion, multi-device enrollment, pre-key expiry/refill policy, and a broader IP-level challenge rate limit remain open.
+Each recipient device is limited to 100 pending messages and 16 MiB of queued envelope JSON. Envelopes and sender idempotency receipts expire after seven days; each sender device may retain 10,000 receipts in that window. A background task purges expired rows hourly, and send/inbox operations also remove expired rows as a fallback. Requests are capped at 512 KiB and inbox responses at 8 MiB. Relay state is stored in the configured SQLite file (`PULSE_RELAY_DB`, otherwise the OS application-data directory); mailbox rows contain ciphertext and routing metadata. The service binds only to loopback because it does not terminate TLS; remote deployment still requires a TLS reverse proxy, transport-level rate limiting, and the remaining security gates. The desktop now supports relay registration/sign-in, verified-contact pre-key claims, encrypted send, and inbox decrypt/ack. Account recovery/deletion, multi-device enrollment, pre-key expiry/refill policy, and IP-level challenge/message rate limits remain open.
 
 ## Inner payload
 
@@ -85,21 +88,21 @@ The current read-only resolver displays only a public DID hint. It does not fetc
 
 ## Open protocol decisions
 
-1. Stable UUIDv8 mapping from 256-bit `hashedUsid` to libsignal `ServiceId` and `ProtocolAddress` is implemented as ADR-008 and tested. Relay challenge authentication, single-device registration, session tokens, revocation, and key-directory routes are implemented.
+1. Stable UUIDv8 mapping from 256-bit `hashedUsid` to libsignal `ServiceId` and `ProtocolAddress` is implemented as ADR-008 and tested. Relay challenge authentication, single-device registration, session tokens, revocation, key-directory routes, and the initial mailbox contract are implemented.
 2. Account recovery/deletion and multi-device enrollment policy.
-3. Exact outer transport schema, message IDs, status acknowledgements, device routing, payload/body size limits, and expiry.
+3. Group delivery retries, unverified-message handling, mailbox abuse limits, and client recovery after partial inbox acknowledgement.
 4. Signed pre-key expiry, key rotation/refill policy, and last-resort Kyber pre-key behavior.
 5. OS-backed encryption for persistent local state on each supported desktop OS and crash-safe atomic writes across all libsignal stores.
 6. Whether initial release supports one device per account or a multi-device account from day one.
 
-## Required security gate before message routes
+## Required security gate before remote exposure or security claims
 
-Run a two-party protocol harness against the exact pinned libsignal revision. It must establish fresh post-quantum sessions, exchange and authenticate messages in both directions, reject tampering/replay/invalid message types, close and reopen both stores and continue the ratchet, prove one-time pre-key claims are single-use under concurrency, isolate two accounts, preserve safety-number comparisons, pause on identity replacement, and fail closed for corrupt or partial persistence. Run the same build and cases in Windows MSVC, Linux, and macOS CI. No end-to-end security claim is permitted before this gate and review pass.
+Run a two-party protocol and mailbox harness against the exact pinned libsignal revision. It must establish fresh post-quantum sessions, exchange messages through the HTTP mailbox in both directions, reject tampering/replay/invalid message types, verify authenticated sender metadata and recipient-scoped acknowledgements, exercise duplicate submission, expiry, size/queue limits, close and reopen both stores and continue the ratchet, prove one-time pre-key claims are single-use under concurrency, isolate two accounts, preserve safety-number comparisons, pause on identity replacement, and fail closed for corrupt or partial persistence. Run the same build and cases in Windows MSVC, Linux, and macOS CI. No end-to-end security claim is permitted before this gate and review pass.
 
 ### Current gate evidence
 
 `pulse-core::vault` now stores each account's libsignal identity and protocol records in a SQLite database encrypted with AES-256-GCM-SIV. A random per-account key is held by the OS credential store (keyring 4.2.0); a keyed record index hides logical record names. Each protocol operation uses one `BEGIN IMMEDIATE` transaction across sessions, identities, EC pre-keys, signed pre-keys, and Kyber pre-keys. Dropping a failed operation rolls it back.
 
-On Windows MSVC, account and messaging tests cover encrypted-at-rest identity records, reopen, rollback, wrong-key rejection, missing-key failure, account key separation, safety-number trust and replacement, post-quantum ratchet continuation, tampering/replay rejection, and bounded encrypted history. Relay tests cover signed bootstrap registration, challenge expiry/replay/bounds, token rotation/revocation, signed bundle validation, authenticated directory operations, and atomic OPK claims. The HTTP integration test exercises registration, login, bundle read/update, OPK claim, logout, and revoked-token rejection. The latest workspace run passes 27 tests (18 core, 9 app), formatting, and the workspace build.
+On Windows MSVC, account and messaging tests cover encrypted-at-rest identity records, reopen, rollback, wrong-key rejection, missing-key failure, account key separation, safety-number trust and replacement, post-quantum ratchet continuation, tampering/replay rejection, and bounded encrypted history. Relay tests cover signed bootstrap registration, challenge expiry/replay/bounds, token rotation/revocation, signed bundle validation, authenticated directory operations, and atomic OPK claims. The HTTP integration test exercises registration, login, bundle read/update, OPK claim, logout, and revoked-token rejection. The previous workspace test run passed 28 tests (19 core, 9 app), formatting, and the workspace build. Mailbox endpoints and desktop network calls were added afterward; they currently have compile-check evidence only and still need endpoint and two-client tests.
 
-This is local test evidence only. Manually exported bundles omit one-time pre-keys; authenticated claims return at most one OPK, and the client adapter uses it to initialize libsignal. Local message history is stored inside the encrypted per-account vault and commits atomically with ratchet changes; it is bounded and clearable per conversation. Corrupt/partial database recovery, account migration/deletion, Linux/macOS keyring behavior, and hosted CI on other operating systems remain unverified. The desktop can exchange envelopes manually; no mailbox/message route is enabled.
+This is local test evidence only. Manually exported bundles omit one-time pre-keys; authenticated claims return at most one OPK, and the desktop checks its identity against the saved contact before claiming. Local message history is stored inside the encrypted per-account vault and commits atomically with ratchet changes; it is bounded and clearable per conversation. Mailbox persistence/retry handling, invalid-message recovery, corrupt/partial database recovery, account migration/deletion, Linux/macOS keyring behavior, and hosted CI on other operating systems remain unverified.

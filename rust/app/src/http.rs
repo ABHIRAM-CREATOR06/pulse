@@ -7,19 +7,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use pulse_core::account::PublicDeviceBundle;
+use pulse_core::{account::PublicDeviceBundle, messaging::EncryptedEnvelope};
 use serde::{Deserialize, Serialize};
 
-use crate::relay_auth::{RelayAuthError, RelayAuthStore};
+use crate::{
+    mailbox::{MailboxError, MailboxMessage, MailboxStore},
+    relay_auth::{RelayAuthError, RelayAuthStore},
+};
 
 const MAX_DEVICE_ID: u32 = 127;
 
 #[derive(Clone)]
 struct AppState {
     auth: RelayAuthStore,
+    mailbox: MailboxStore,
 }
 
-pub fn router(auth: RelayAuthStore) -> Router {
+pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
     Router::new()
         .route("/healthz", get(health))
         .route("/v1/auth/challenge", post(issue_challenge))
@@ -31,8 +35,13 @@ pub fn router(auth: RelayAuthStore) -> Router {
         .route("/v1/keys/{route_id}/{device_id}", get(get_bundle))
         .route("/v1/keys/{route_id}/{device_id}/claim", post(claim_bundle))
         .route("/v1/keys/self", put(publish_bundle))
+        .route("/v1/messages", get(receive_messages).post(send_message))
+        .route(
+            "/v1/messages/{delivery_id}",
+            axum::routing::delete(acknowledge_message),
+        )
         .layer(DefaultBodyLimit::max(512 * 1024))
-        .with_state(AppState { auth })
+        .with_state(AppState { auth, mailbox })
 }
 
 #[derive(Serialize)]
@@ -145,12 +154,12 @@ async fn get_bundle(
 ) -> Result<Json<PublicDeviceBundle>, ApiError> {
     authenticated(&state.auth, &headers)?;
     if device_id == 0 || device_id > MAX_DEVICE_ID {
-        return Err(ApiError(RelayAuthError::InvalidRequest));
+        return Err(ApiError::Auth(RelayAuthError::InvalidRequest));
     }
     let bundle = state
         .auth
         .public_bundle(&route_id, device_id)?
-        .ok_or(ApiError(RelayAuthError::UnknownDevice))?;
+        .ok_or(ApiError::Auth(RelayAuthError::UnknownDevice))?;
     Ok(Json(bundle))
 }
 
@@ -163,7 +172,7 @@ async fn claim_bundle(
     let bundle = state
         .auth
         .claim_public_bundle(&route_id, device_id)?
-        .ok_or(ApiError(RelayAuthError::UnknownDevice))?;
+        .ok_or(ApiError::Auth(RelayAuthError::UnknownDevice))?;
     Ok(Json(bundle))
 }
 
@@ -185,6 +194,69 @@ async fn publish_bundle(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendMessageRequest {
+    envelope: EncryptedEnvelope,
+}
+
+#[derive(Serialize)]
+struct SendMessageResponse {
+    delivery_id: i64,
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SendMessageRequest>,
+) -> Result<(StatusCode, Json<SendMessageResponse>), ApiError> {
+    let (_, principal) = authenticated(&state.auth, &headers)?;
+    if state
+        .auth
+        .public_bundle(
+            &request.envelope.recipient,
+            request.envelope.recipient_device,
+        )?
+        .is_none()
+    {
+        return Err(ApiError::Auth(RelayAuthError::UnknownDevice));
+    }
+    let delivery_id = state.mailbox.enqueue(
+        &principal.route_id,
+        principal.device_id,
+        &request.envelope,
+        now_ms()?,
+    )?;
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(SendMessageResponse { delivery_id }),
+    ))
+}
+
+async fn receive_messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<MailboxMessage>>, ApiError> {
+    let (_, principal) = authenticated(&state.auth, &headers)?;
+    Ok(Json(state.mailbox.receive(
+        &principal.route_id,
+        principal.device_id,
+        now_ms()?,
+    )?))
+}
+
+async fn acknowledge_message(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(delivery_id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let (_, principal) = authenticated(&state.auth, &headers)?;
+    state
+        .mailbox
+        .acknowledge(&principal.route_id, principal.device_id, delivery_id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 fn authenticated(
     auth: &RelayAuthStore,
     headers: &HeaderMap,
@@ -193,20 +265,20 @@ fn authenticated(
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or(ApiError(RelayAuthError::InvalidProof))?;
-    let bytes = hex::decode(value).map_err(|_| ApiError(RelayAuthError::InvalidProof))?;
+        .ok_or(ApiError::Auth(RelayAuthError::InvalidProof))?;
+    let bytes = hex::decode(value).map_err(|_| ApiError::Auth(RelayAuthError::InvalidProof))?;
     let token: [u8; 32] = bytes
         .try_into()
-        .map_err(|_| ApiError(RelayAuthError::InvalidProof))?;
+        .map_err(|_| ApiError::Auth(RelayAuthError::InvalidProof))?;
     let principal = auth.authorize(&token, now_ms()?)?;
     Ok((token, principal))
 }
 
 fn decode_nonce(value: &str) -> Result<[u8; 32], ApiError> {
-    let bytes = hex::decode(value).map_err(|_| ApiError(RelayAuthError::InvalidRequest))?;
+    let bytes = hex::decode(value).map_err(|_| ApiError::Auth(RelayAuthError::InvalidRequest))?;
     bytes
         .try_into()
-        .map_err(|_| ApiError(RelayAuthError::InvalidRequest))
+        .map_err(|_| ApiError::Auth(RelayAuthError::InvalidRequest))
 }
 
 fn decode_signature(value: &str) -> Result<Vec<u8>, ApiError> {
@@ -219,39 +291,66 @@ fn now_ms() -> Result<u64, ApiError> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
-        .map_err(|_| ApiError(RelayAuthError::Clock))
+        .map_err(|_| ApiError::Auth(RelayAuthError::Clock))
 }
 
-struct ApiError(RelayAuthError);
+enum ApiError {
+    Auth(RelayAuthError),
+    Mailbox(MailboxError),
+}
 
 impl From<RelayAuthError> for ApiError {
     fn from(error: RelayAuthError) -> Self {
-        Self(error)
+        Self::Auth(error)
+    }
+}
+
+impl From<MailboxError> for ApiError {
+    fn from(error: MailboxError) -> Self {
+        Self::Mailbox(error)
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, message) = match self.0 {
-            RelayAuthError::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid request"),
-            RelayAuthError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, "try again later"),
-            RelayAuthError::KeyDirectory(
+        let (status, message) = match self {
+            Self::Auth(RelayAuthError::InvalidRequest) => {
+                (StatusCode::BAD_REQUEST, "invalid request")
+            }
+            Self::Auth(RelayAuthError::RateLimited) => {
+                (StatusCode::TOO_MANY_REQUESTS, "try again later")
+            }
+            Self::Auth(RelayAuthError::KeyDirectory(
                 crate::key_directory::KeyDirectoryError::InvalidRouteId
                 | crate::key_directory::KeyDirectoryError::InvalidDeviceId
                 | crate::key_directory::KeyDirectoryError::InvalidRegistrationId
                 | crate::key_directory::KeyDirectoryError::InvalidBundle,
-            ) => (StatusCode::BAD_REQUEST, "invalid request"),
-            RelayAuthError::KeyDirectory(
+            )) => (StatusCode::BAD_REQUEST, "invalid request"),
+            Self::Auth(RelayAuthError::KeyDirectory(
                 crate::key_directory::KeyDirectoryError::IdentityChanged
                 | crate::key_directory::KeyDirectoryError::ReusedPreKey,
-            ) => (StatusCode::CONFLICT, "device key state conflict"),
-            RelayAuthError::InvalidChallenge
-            | RelayAuthError::UnknownDevice
-            | RelayAuthError::InvalidProof => (StatusCode::UNAUTHORIZED, "authentication failed"),
-            RelayAuthError::Clock
-            | RelayAuthError::Random
-            | RelayAuthError::Database(_)
-            | RelayAuthError::KeyDirectory(_) => {
+            )) => (StatusCode::CONFLICT, "device key state conflict"),
+            Self::Auth(
+                RelayAuthError::InvalidChallenge
+                | RelayAuthError::UnknownDevice
+                | RelayAuthError::InvalidProof,
+            ) => (StatusCode::UNAUTHORIZED, "authentication failed"),
+            Self::Mailbox(MailboxError::InvalidEnvelope | MailboxError::InvalidRecipient) => {
+                (StatusCode::BAD_REQUEST, "invalid message")
+            }
+            Self::Mailbox(MailboxError::Full) => {
+                (StatusCode::TOO_MANY_REQUESTS, "relay queue limit reached")
+            }
+            Self::Mailbox(MailboxError::IdempotencyConflict) => {
+                (StatusCode::CONFLICT, "message ID conflict")
+            }
+            Self::Auth(
+                RelayAuthError::Clock
+                | RelayAuthError::Random
+                | RelayAuthError::Database(_)
+                | RelayAuthError::KeyDirectory(_),
+            )
+            | Self::Mailbox(MailboxError::Database(_) | MailboxError::InvalidStoredMessage) => {
                 (StatusCode::INTERNAL_SERVER_ERROR, "relay operation failed")
             }
         };
@@ -281,7 +380,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary relay database");
         let auth =
             RelayAuthStore::open(directory.path().join("relay.sqlite3")).expect("open relay state");
-        let app = router(auth);
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open relay mailbox");
+        let app = router(auth, mailbox);
         let route_id = "91".repeat(32);
         let mut rng = StdRng::seed_from_u64(0x5055_4c53_45);
         let identity = IdentityKeyPair::generate(&mut rng);

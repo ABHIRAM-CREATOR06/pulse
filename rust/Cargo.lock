@@ -3476,6 +3476,7 @@ name = "pulse-app"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "hex",
  "libsignal-protocol",
  "pulse-core",
@@ -3524,6 +3525,7 @@ dependencies = [
  "pulse-core",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 use std::{
     io::Read,
     net::IpAddr,
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::account::{AccountError, LocalAccount, PublicDeviceBundle};
 
-const MAX_RESPONSE_BYTES: u64 = 512 * 1024;
+const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CHALLENGE_TTL_MS: u64 = 120_000;
 
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +31,8 @@ pub enum RelayClientError {
     Status(u16),
     #[error("relay response is invalid or too large")]
     InvalidResponse,
+    #[error("relay route or device identifier is invalid")]
+    InvalidRoute,
     #[error("system clock is invalid")]
     Clock,
     #[error("local account could not sign relay proof: {0}")]
@@ -37,14 +40,20 @@ pub enum RelayClientError {
 }
 
 /// A short-lived token kept only in client memory and zeroized on drop.
+#[derive(Clone)]
 pub struct RelaySession {
-    token: Zeroizing<[u8; 32]>,
+    token: Arc<Zeroizing<[u8; 32]>>,
+    route_id: String,
     pub expires_at_unix_ms: u64,
 }
 
 impl RelaySession {
     fn token_hex(&self) -> String {
-        hex::encode(self.token.as_ref())
+        hex::encode(self.token.as_ref().as_ref())
+    }
+
+    pub fn route_id(&self) -> &str {
+        &self.route_id
     }
 }
 
@@ -132,7 +141,8 @@ impl RelayClient {
             return Err(RelayClientError::InvalidResponse);
         }
         Ok(RelaySession {
-            token: Zeroizing::new(token),
+            token: Arc::new(Zeroizing::new(token)),
+            route_id: account.hashed_usid().to_owned(),
             expires_at_unix_ms: response.expires_at_unix_ms,
         })
     }
@@ -158,6 +168,7 @@ impl RelayClient {
         route_id: &str,
         device_id: u32,
     ) -> Result<PublicDeviceBundle, RelayClientError> {
+        validate_route_id(route_id, device_id)?;
         let response = self
             .client
             .get(self.endpoint(&format!("/v1/keys/{route_id}/{device_id}")))
@@ -174,12 +185,62 @@ impl RelayClient {
         route_id: &str,
         device_id: u32,
     ) -> Result<PublicDeviceBundle, RelayClientError> {
+        validate_route_id(route_id, device_id)?;
         let response = self
             .client
             .post(self.endpoint(&format!("/v1/keys/{route_id}/{device_id}/claim")))
             .bearer_auth(session.token_hex())
             .send()?;
         read_json(expect_status(response, StatusCode::OK)?)
+    }
+
+    pub fn send_message(
+        &self,
+        session: &RelaySession,
+        envelope: &crate::messaging::EncryptedEnvelope,
+    ) -> Result<i64, RelayClientError> {
+        validate_route_id(&envelope.recipient, envelope.recipient_device)?;
+        let response = self
+            .client
+            .post(self.endpoint("/v1/messages"))
+            .bearer_auth(session.token_hex())
+            .json(&SendMessageRequest { envelope })
+            .send()?;
+        let response: SendMessageResponse =
+            read_json(expect_status(response, StatusCode::ACCEPTED)?)?;
+        if response.delivery_id <= 0 {
+            return Err(RelayClientError::InvalidResponse);
+        }
+        Ok(response.delivery_id)
+    }
+
+    pub fn receive_messages(
+        &self,
+        session: &RelaySession,
+    ) -> Result<Vec<RelayInboxMessage>, RelayClientError> {
+        let response = self
+            .client
+            .get(self.endpoint("/v1/messages"))
+            .bearer_auth(session.token_hex())
+            .send()?;
+        read_json(expect_status(response, StatusCode::OK)?)
+    }
+
+    pub fn acknowledge_message(
+        &self,
+        session: &RelaySession,
+        delivery_id: i64,
+    ) -> Result<(), RelayClientError> {
+        if delivery_id <= 0 {
+            return Err(RelayClientError::InvalidResponse);
+        }
+        let response = self
+            .client
+            .delete(self.endpoint(&format!("/v1/messages/{delivery_id}")))
+            .bearer_auth(session.token_hex())
+            .send()?;
+        expect_status(response, StatusCode::NO_CONTENT)?;
+        Ok(())
     }
 
     pub fn logout(&self, session: &RelaySession) -> Result<(), RelayClientError> {
@@ -270,6 +331,40 @@ struct PublishRequest<'a> {
 struct SessionResponse {
     token: String,
     expires_at_unix_ms: u64,
+}
+
+#[derive(Serialize)]
+#[serde(deny_unknown_fields)]
+struct SendMessageRequest<'a> {
+    envelope: &'a crate::messaging::EncryptedEnvelope,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendMessageResponse {
+    delivery_id: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RelayInboxMessage {
+    pub delivery_id: i64,
+    pub accepted_at_unix_ms: u64,
+    pub sender_route: String,
+    pub sender_device: u32,
+    pub envelope: crate::messaging::EncryptedEnvelope,
+}
+
+fn validate_route_id(route_id: &str, device_id: u32) -> Result<(), RelayClientError> {
+    if route_id.len() != 64
+        || !route_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        || !(1..=127).contains(&device_id)
+    {
+        return Err(RelayClientError::InvalidRoute);
+    }
+    Ok(())
 }
 
 fn expect_status(response: Response, expected: StatusCode) -> Result<Response, RelayClientError> {

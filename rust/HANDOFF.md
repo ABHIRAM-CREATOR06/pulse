@@ -3,12 +3,14 @@
 ## Current state
 
 - `pulse-app` and `pulse-desktop` build on the current Windows MSVC toolchain.
-- The native desktop shell has Chats, Data protection, AT Protocol lookup, account setup, verified contacts, and Settings pages. Local DLP preview and a session opt-in public handle lookup are functional. Account setup creates, opens, and activates local identities backed by the encrypted vault; it does not create a relay account. Contact trust requires a full safety-number comparison and is persisted in the encrypted account vault.
+- The native desktop shell has Chats, Data protection, AT Protocol lookup, account setup, verified contacts, and Settings pages. Local DLP preview and a session opt-in public handle lookup are functional. Account setup creates, opens, and activates local identities backed by the encrypted vault. Contact trust requires a full safety-number comparison and is persisted in the encrypted account vault.
 - DLP preferences and custom rules persist; drafts and match details stay in memory only. No audit log is written.
 - The AT Protocol page sends the public handle to a fixed XRPC resolver after the user enables lookup. It shows only a DID hint; it does not fetch a DID document, verify the handle bidirectionally, link a Pulse ID, or publish records.
 - The server binds to `127.0.0.1:3000` by default. `PULSE_BIND_ADDR` may select another loopback address; non-loopback binding is rejected until the server terminates TLS. `PULSE_RELAY_DB` selects persistent relay SQLite state.
-- The relay exposes signed first-device registration, challenge/session/logout endpoints, authenticated public-key reads and updates, and authenticated atomic OPK claims. Registration is limited to device 1. Challenge signatures use the existing libsignal XEdDSA identity key; challenges are one-use and expire after two minutes, and bearer sessions rotate and expire after 15 minutes. The desktop is not wired to these endpoints. There is no mailbox or message transport.
-- The core has persistent libsignal sessions, local accounts, verified contact storage, encrypted message history, and local encrypted-envelope APIs. Session setup requires an already verified contact and validates signed EC/Kyber pre-keys. Relay-claimed bundles carry at most one OPK, which libsignal consumes on first-message processing; manual exports omit OPKs. The desktop supports manual session setup, DLP scanning, and envelope copy/paste. There is no file transfer, AT Protocol key discovery, or record publishing.
+- The relay exposes signed first-device registration, challenge/session/logout endpoints, authenticated public-key reads/updates, atomic OPK claims, and the loopback-only ciphertext mailbox. Registration is limited to device 1. Challenges are one-use and expire after two minutes; bearer sessions rotate and expire after 15 minutes.
+- Desktop Settings can register/sign in/sign out; tokens stay in memory. Chats can claim a peer bundle after checking its identity against the verified contact, send encrypted envelopes, and check the inbox. The client decrypts only from verified contacts, commits locally, then acknowledges. Manual envelope exchange remains available. There is no file transfer, AT Protocol key discovery, or record publishing.
+- Mailboxes cap each recipient device at 100 messages/16 MiB and each sender device at 10,000 idempotency receipts. Messages and receipts expire after seven days; an hourly cleanup task removes expired rows. New routes currently have compile evidence only, not mailbox or two-client test coverage.
+- Unverified or undecryptable inbox rows appear in a desktop review list by abbreviated sender route/device, with an explicit recipient-scoped discard action.
 - Do not present the health endpoint as proof that messaging is ready.
 
 ## Commands
@@ -24,14 +26,13 @@ cargo run -p pulse-desktop
 
 ## Next implementation gates
 
-1. Integrate the new authenticated relay API into the desktop account flow and peer setup.
-2. Review and specify the versioned mailbox envelope, acknowledgements, ordering, expiry, deduplication, and retry behavior. Keep delivery endpoints disabled until this contract and the full persistence gates pass.
-3. Implement the persistent mailbox and desktop inbox/outbox client against that reviewed contract.
-4. Validate corrupt-state recovery and complete Windows, Linux, and macOS persistence/keyring/session runs. ATProto record publishing stays disabled; the user requested read-only validation only.
+1. Add mailbox HTTP and two-client tests for sender metadata, recipient-scoped acknowledgements, idempotent retry, expiry/caps, malformed ciphertext, replay handling, and account isolation.
+2. Implement signed-prekey rotation and OPK refill, including recovery after a lost claim response.
+3. Validate corrupt-state recovery and complete Windows, Linux, and macOS persistence/keyring/session/mailbox runs before remote deployment. ATProto record publishing stays disabled; the user authorized read-only validation only.
 
 ## Latest Windows checkpoint
 
-Latest Windows MSVC run: 27 workspace tests passed (18 core, 9 app), formatting, workspace build, and `git diff --check` passed. HTTP tests exercise registration, login, bundle read/update, OPK claim, logout, and revoked-token rejection. A Windows/macOS/Linux GitHub Actions workflow is present but has not run on hosted workers. Use a working `protoc` via `PROTOC` for the pinned libsignal SPQR dependency. Build output should go to a temp target directory rather than the repository.
+Before mailbox changes, 28 workspace tests passed (19 core, 9 app), including the auth HTTP flow and libsignal ratchet coverage. After mailbox and desktop integration, `cargo fmt --check`, workspace `cargo check --locked --offline`, and workspace `cargo build --locked --offline` pass on Windows MSVC. Tests were not rerun after the mailbox work. GitHub Actions now passes `GITHUB_TOKEN` to `arduino/setup-protoc` to avoid API rate limits; hosted macOS/Linux results are unconfirmed. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
 
 ## Files to read first
 

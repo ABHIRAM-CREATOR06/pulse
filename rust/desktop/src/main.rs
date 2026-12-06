@@ -5,6 +5,8 @@ use pulse_core::account::{LocalAccount, PublicDeviceBundle, VerifiedContact};
 use pulse_core::atproto::resolve_handle;
 use pulse_core::dlp::{Config, CustomRule, Engine, Mode, ScanResult, Severity};
 use pulse_core::messaging::{ChatMessage, EncryptedEnvelope, MessageDirection};
+use pulse_core::relay_client::{RelayClient, RelaySession};
+use zeroize::Zeroizing;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -19,6 +21,9 @@ fn main() -> eframe::Result {
             if let Some(storage) = creation_context.storage {
                 if let Some(config) = eframe::get_value(storage, "dlp_config") {
                     app.config = config;
+                }
+                if let Some(url) = eframe::get_value(storage, "relay_url") {
+                    app.relay_url = url;
                 }
             }
             Ok(Box::new(app))
@@ -50,6 +55,18 @@ struct PulseDesktop {
     account: Option<LocalAccount>,
     account_task: Option<mpsc::Receiver<Result<LocalAccount, String>>>,
     account_error: Option<String>,
+    relay_url: String,
+    relay_session: Option<RelaySession>,
+    relay_task: Option<mpsc::Receiver<RelayTaskOutput>>,
+    relay_error: Option<String>,
+    relay_key_task: Option<mpsc::Receiver<Result<(), String>>>,
+    relay_send_task: Option<mpsc::Receiver<Result<i64, String>>>,
+    relay_send_status: Option<String>,
+    relay_inbox_task: Option<mpsc::Receiver<Result<InboxOutcome, String>>>,
+    relay_inbox_status: Option<String>,
+    relay_discard_task: Option<mpsc::Receiver<Result<i64, String>>>,
+    relay_discard_status: Option<String>,
+    inbox_pending_messages: Vec<PendingInboxMessage>,
     usid_input: String,
     contacts: Vec<VerifiedContact>,
     contact_alias: String,
@@ -75,6 +92,26 @@ struct PulseDesktop {
     chat_incoming_plaintext: Option<String>,
     chat_history: Vec<ChatMessage>,
     chat_history_route: Option<String>,
+}
+
+enum RelayTaskOutput {
+    Login(Result<RelaySession, String>),
+    Logout(Result<(), (RelaySession, String)>),
+}
+
+struct InboxOutcome {
+    peer_route: String,
+    history: Vec<ChatMessage>,
+    delivered: usize,
+    pending: Vec<PendingInboxMessage>,
+}
+
+#[derive(Clone)]
+struct PendingInboxMessage {
+    delivery_id: i64,
+    sender_route: String,
+    sender_device: u32,
+    reason: &'static str,
 }
 
 impl Default for PulseDesktop {
@@ -108,6 +145,18 @@ impl Default for PulseDesktop {
             account,
             account_task: None,
             account_error,
+            relay_url: "http://127.0.0.1:3000".to_owned(),
+            relay_session: None,
+            relay_task: None,
+            relay_error: None,
+            relay_key_task: None,
+            relay_send_task: None,
+            relay_send_status: None,
+            relay_inbox_task: None,
+            relay_inbox_status: None,
+            relay_discard_task: None,
+            relay_discard_status: None,
+            inbox_pending_messages: Vec::new(),
             usid_input: String::new(),
             contacts,
             contact_alias: String::new(),
@@ -164,12 +213,21 @@ impl eframe::App for PulseDesktop {
             self.account_task = None;
             match result {
                 Ok(account) => {
+                    if self
+                        .relay_session
+                        .as_ref()
+                        .is_some_and(|session| session.route_id() != account.hashed_usid())
+                    {
+                        self.relay_session = None;
+                    }
                     self.chat_history.clear();
                     self.chat_history_route = None;
                     self.chat_draft.clear();
                     self.chat_scan = None;
                     self.chat_outgoing_json = None;
                     self.chat_incoming_plaintext = None;
+                    self.chat_incoming_json.clear();
+                    self.inbox_pending_messages.clear();
                     match account.verified_contacts() {
                         Ok(contacts) => {
                             self.contacts = contacts;
@@ -188,12 +246,145 @@ impl eframe::App for PulseDesktop {
                 Err(error) => self.account_error = Some(error),
             }
         }
+        let completed_relay =
+            self.relay_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => Some(RelayTaskOutput::Login(Err(
+                        "Relay operation stopped unexpectedly.".into(),
+                    ))),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_relay {
+            self.relay_task = None;
+            match result {
+                RelayTaskOutput::Login(Ok(session)) => {
+                    if self
+                        .account
+                        .as_ref()
+                        .is_some_and(|account| account.hashed_usid() == session.route_id())
+                    {
+                        self.relay_session = Some(session);
+                        self.relay_error = None;
+                    } else {
+                        self.relay_session = None;
+                        self.relay_error =
+                            Some("The local account changed during relay sign-in.".into());
+                    }
+                }
+                RelayTaskOutput::Login(Err(error)) => self.relay_error = Some(error),
+                RelayTaskOutput::Logout(Ok(())) => {
+                    self.relay_session = None;
+                    self.relay_error = None;
+                }
+                RelayTaskOutput::Logout(Err((session, error))) => {
+                    self.relay_session = Some(session);
+                    self.relay_error = Some(error);
+                }
+            }
+        }
+        let completed_key =
+            self.relay_key_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Relay pre-key operation stopped unexpectedly.".into()))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_key {
+            self.relay_key_task = None;
+            self.session_status = Some(match result {
+                Ok(()) => {
+                    "Verified relay pre-keys loaded and encrypted session established.".into()
+                }
+                Err(error) => format!("Relay session setup failed: {error}"),
+            });
+        }
+        let completed_send =
+            self.relay_send_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Relay send stopped unexpectedly.".into()))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_send {
+            self.relay_send_task = None;
+            self.relay_send_status = Some(match result {
+                Ok(_) => "Encrypted message queued for delivery.".into(),
+                Err(error) => format!("Could not send message: {error}"),
+            });
+        }
+        let completed_inbox =
+            self.relay_inbox_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Relay inbox check stopped unexpectedly.".into()))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_inbox {
+            self.relay_inbox_task = None;
+            self.relay_inbox_status = Some(match result {
+                Ok(outcome) => {
+                    if self.chat_history_route.as_deref() == Some(outcome.peer_route.as_str()) {
+                        self.chat_history = outcome.history;
+                    }
+                    let pending = outcome.pending.len();
+                    self.inbox_pending_messages = outcome.pending;
+                    format!(
+                        "Inbox checked: {} delivered, {} still pending.",
+                        outcome.delivered, pending
+                    )
+                }
+                Err(error) => format!("Could not check inbox: {error}"),
+            });
+        }
+        let completed_discard =
+            self.relay_discard_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Mailbox discard stopped unexpectedly.".into()))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_discard {
+            self.relay_discard_task = None;
+            self.relay_discard_status = Some(match result {
+                Ok(delivery_id) => {
+                    self.inbox_pending_messages
+                        .retain(|message| message.delivery_id != delivery_id);
+                    "Pending mailbox message discarded.".into()
+                }
+                Err(error) => format!("Could not discard mailbox message: {error}"),
+            });
+        }
+        if self.lookup.is_some()
+            || self.account_task.is_some()
+            || self.relay_task.is_some()
+            || self.relay_key_task.is_some()
+            || self.relay_send_task.is_some()
+            || self.relay_inbox_task.is_some()
+            || self.relay_discard_task.is_some()
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.heading("Pulse");
                 ui.separator();
                 ui.label("Local preview");
-                ui.colored_label(egui::Color32::YELLOW, "Messaging is not enabled yet");
+                ui.colored_label(egui::Color32::YELLOW, "Experimental encrypted messaging");
             });
             ui.separator();
 
@@ -233,6 +424,7 @@ impl eframe::App for PulseDesktop {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "dlp_config", &self.config);
+        eframe::set_value(storage, "relay_url", &self.relay_url);
     }
 }
 
@@ -383,7 +575,7 @@ impl PulseDesktop {
 
     fn show_contacts(&mut self, ui: &mut egui::Ui) {
         ui.heading("Verified contacts");
-        ui.label("Contacts are encrypted in this device's account vault. No relay lookup or message sending is connected.");
+        ui.label("Contacts and verification decisions are encrypted in this device's account vault. Relay discovery can supply pre-keys only after the contact identity is already verified.");
         if let Some(error) = &self.contact_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
@@ -584,11 +776,14 @@ impl PulseDesktop {
         if let Some(status) = &self.session_status {
             ui.label(status);
         }
+        if let Some(status) = &self.relay_inbox_status {
+            ui.label(status);
+        }
     }
 
     fn show_chats(&mut self, ui: &mut egui::Ui) {
         ui.heading("Chats");
-        ui.label("Experimental manual exchange. Envelopes are encrypted locally; local history is encrypted at rest. No relay is connected.");
+        ui.label("Messages are encrypted on this device and history is encrypted at rest. Sign in to the relay to exchange ciphertext with verified contacts, or use manual envelope exchange.");
         let Some(account) = self.account.as_ref() else {
             ui.add_space(10.0);
             ui.colored_label(
@@ -673,6 +868,225 @@ impl PulseDesktop {
         else {
             return;
         };
+        let relay_session = self
+            .relay_session
+            .as_ref()
+            .filter(|session| session.route_id() == account.hashed_usid())
+            .cloned();
+        if let Some(session) = relay_session.clone() {
+            let pending = self.relay_key_task.is_some();
+            if ui
+                .add_enabled(
+                    !pending,
+                    egui::Button::new(if pending {
+                        "Loading relay pre-keys…"
+                    } else {
+                        "Load verified pre-keys from relay"
+                    }),
+                )
+                .clicked()
+            {
+                let relay_url = self.relay_url.trim().to_owned();
+                let contact = contact.clone();
+                let local_usid = Zeroizing::new(account.usid().to_owned());
+                let (sender, receiver) = mpsc::channel();
+                self.relay_key_task = Some(receiver);
+                self.session_status = None;
+                let session_for_keys = session.clone();
+                thread::spawn(move || {
+                    let result = RelayClient::new(&relay_url)
+                        .map_err(|error| error.to_string())
+                        .and_then(|client| {
+                            let published = client
+                                .get_bundle(
+                                    &session_for_keys,
+                                    &contact.hashed_usid,
+                                    contact.device_id,
+                                )
+                                .map_err(|error| error.to_string())?;
+                            if published.identity_key != contact.identity_key {
+                                return Err(
+                                    "Relay identity does not match the verified contact.".into()
+                                );
+                            }
+                            let claimed = client
+                                .claim_bundle(
+                                    &session_for_keys,
+                                    &contact.hashed_usid,
+                                    contact.device_id,
+                                )
+                                .map_err(|error| error.to_string())?;
+                            if claimed.identity_key != contact.identity_key {
+                                return Err(
+                                    "Claimed identity does not match the verified contact.".into(),
+                                );
+                            }
+                            let account = LocalAccount::open(&local_usid)
+                                .map_err(|error| error.to_string())?;
+                            account
+                                .initiate_session(&contact.usid, &claimed)
+                                .map_err(|error| error.to_string())
+                        });
+                    let _ = sender.send(result);
+                });
+            }
+
+            let inbox_pending = self.relay_inbox_task.is_some();
+            if ui
+                .add_enabled(
+                    !inbox_pending,
+                    egui::Button::new(if inbox_pending {
+                        "Checking inbox…"
+                    } else {
+                        "Check relay inbox"
+                    }),
+                )
+                .clicked()
+            {
+                let session_for_inbox = session.clone();
+                let relay_url = self.relay_url.trim().to_owned();
+                let local_usid = Zeroizing::new(account.usid().to_owned());
+                let peer_usid = Zeroizing::new(contact.usid.clone());
+                let peer_route = contact.hashed_usid.clone();
+                let (sender, receiver) = mpsc::channel();
+                self.relay_inbox_task = Some(receiver);
+                self.relay_inbox_status = None;
+                thread::spawn(move || {
+                    let result = RelayClient::new(&relay_url)
+                        .map_err(|error| error.to_string())
+                        .and_then(|client| {
+                            let account = LocalAccount::open(&local_usid)
+                                .map_err(|error| error.to_string())?;
+                            let mut contacts = account
+                                .verified_contacts()
+                                .map_err(|error| error.to_string())?;
+                            let messages = client
+                                .receive_messages(&session_for_inbox)
+                                .map_err(|error| error.to_string())?;
+                            let mut delivered = 0;
+                            let mut pending = Vec::new();
+                            for message in messages {
+                                let Some(contact) = contacts.iter().find(|contact| {
+                                    contact.hashed_usid == message.sender_route
+                                        && contact.device_id == message.sender_device
+                                        && !contact.usid.is_empty()
+                                }) else {
+                                    pending.push(PendingInboxMessage {
+                                        delivery_id: message.delivery_id,
+                                        sender_route: message.sender_route,
+                                        sender_device: message.sender_device,
+                                        reason: "Sender is not a verified contact",
+                                    });
+                                    continue;
+                                };
+                                let should_ack = match account
+                                    .decrypt_from(&contact.usid, &message.envelope)
+                                {
+                                    Ok(_) => {
+                                        delivered += 1;
+                                        true
+                                    }
+                                    Err(pulse_core::account::AccountError::ReplayedMessage) => true,
+                                    Err(_) => false,
+                                };
+                                if should_ack {
+                                    if client
+                                        .acknowledge_message(
+                                            &session_for_inbox,
+                                            message.delivery_id,
+                                        )
+                                        .is_err()
+                                    {
+                                        pending.push(PendingInboxMessage {
+                                            delivery_id: message.delivery_id,
+                                            sender_route: message.sender_route,
+                                            sender_device: message.sender_device,
+                                            reason: "Decrypted, but acknowledgement failed",
+                                        });
+                                    }
+                                } else {
+                                    pending.push(PendingInboxMessage {
+                                        delivery_id: message.delivery_id,
+                                        sender_route: message.sender_route,
+                                        sender_device: message.sender_device,
+                                        reason: "Message could not be decrypted",
+                                    });
+                                }
+                            }
+                            let history = account
+                                .conversation(&peer_usid)
+                                .map_err(|error| error.to_string())?;
+                            for contact in &mut contacts {
+                                use zeroize::Zeroize;
+                                contact.usid.zeroize();
+                            }
+                            Ok(InboxOutcome {
+                                peer_route,
+                                history,
+                                delivered,
+                                pending,
+                            })
+                        });
+                    let _ = sender.send(result);
+                });
+            }
+        } else {
+            ui.label(
+                "Sign in to the relay from Settings to load this verified contact's pre-keys.",
+            );
+        }
+        if let Some(status) = &self.session_status {
+            ui.label(status);
+        }
+        if let Some(status) = &self.relay_inbox_status {
+            ui.label(status);
+        }
+        if !self.inbox_pending_messages.is_empty() {
+            ui.add_space(8.0);
+            ui.heading("Messages needing review");
+            ui.label("These messages were not added to conversation history. Discarding removes them from this relay inbox.");
+            let relay_url = self.relay_url.trim().to_owned();
+            let session_for_discard = relay_session.clone();
+            let discard_in_progress = self.relay_discard_task.is_some();
+            let mut discard_id = None;
+            for message in &self.inbox_pending_messages {
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} · device {} · {}",
+                        short_route(&message.sender_route),
+                        message.sender_device,
+                        message.reason
+                    ));
+                    if ui
+                        .add_enabled(!discard_in_progress, egui::Button::new("Discard"))
+                        .clicked()
+                    {
+                        discard_id = Some(message.delivery_id);
+                    }
+                });
+            }
+            if let Some(delivery_id) = discard_id {
+                if let Some(session) = session_for_discard {
+                    let (sender, receiver) = mpsc::channel();
+                    self.relay_discard_task = Some(receiver);
+                    self.relay_discard_status = None;
+                    thread::spawn(move || {
+                        let result = RelayClient::new(&relay_url)
+                            .map_err(|error| error.to_string())
+                            .and_then(|client| {
+                                client
+                                    .acknowledge_message(&session, delivery_id)
+                                    .map(|()| delivery_id)
+                                    .map_err(|error| error.to_string())
+                            });
+                        let _ = sender.send(result);
+                    });
+                }
+            }
+            if let Some(status) = &self.relay_discard_status {
+                ui.label(status);
+            }
+        }
         if self.chat_history_route.as_deref() != Some(selected.as_str()) {
             match account.conversation(&contact.usid) {
                 Ok(history) => {
@@ -847,6 +1261,49 @@ impl PulseDesktop {
                     .desired_rows(4)
                     .desired_width(f32::INFINITY),
             );
+            let relay_session = self
+                .relay_session
+                .as_ref()
+                .filter(|session| session.route_id() == account.hashed_usid())
+                .cloned();
+            let can_send = relay_session.is_some();
+            let send_pending = self.relay_send_task.is_some();
+            if ui
+                .add_enabled(
+                    can_send && !send_pending,
+                    egui::Button::new(if send_pending {
+                        "Sending…"
+                    } else {
+                        "Send via relay"
+                    }),
+                )
+                .clicked()
+            {
+                if let Some(relay_session) = relay_session.clone() {
+                    let relay_url = self.relay_url.trim().to_owned();
+                    let envelope_json = envelope.clone();
+                    let (sender, receiver) = mpsc::channel();
+                    self.relay_send_task = Some(receiver);
+                    self.relay_send_status = None;
+                    thread::spawn(move || {
+                        let result = serde_json::from_str::<EncryptedEnvelope>(&envelope_json)
+                            .map_err(|error| format!("Encrypted envelope is invalid: {error}"))
+                            .and_then(|envelope| {
+                                RelayClient::new(&relay_url)
+                                    .map_err(|error| error.to_string())?
+                                    .send_message(&relay_session, &envelope)
+                                    .map_err(|error| error.to_string())
+                            });
+                        let _ = sender.send(result);
+                    });
+                }
+            }
+            if !can_send {
+                ui.label("Sign in to the relay from Settings to send automatically.");
+            }
+            if let Some(status) = &self.relay_send_status {
+                ui.label(status);
+            }
         }
 
         ui.add_space(14.0);
@@ -1023,7 +1480,111 @@ impl PulseDesktop {
     fn show_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.label("DLP preferences and custom rules are stored in the desktop app settings. Draft text is not saved.");
-        ui.label("The local account vault uses OS credential storage. Verified contacts are local only; relay registration and messaging are not available yet.");
+        ui.label("The local account vault uses OS credential storage. Relay access signs a challenge with the local identity key; the bearer token stays in memory and is not saved in app settings.");
+        ui.add_space(10.0);
+        ui.heading("Relay account");
+        ui.horizontal(|ui| {
+            ui.label("Relay URL");
+            ui.text_edit_singleline(&mut self.relay_url);
+        });
+        ui.label(
+            "Use HTTPS for remote relays. Plain HTTP is accepted only for localhost development.",
+        );
+
+        let mut login_action = None;
+        let pending = self.relay_task.is_some();
+        let local_route = self.account.as_ref().map(LocalAccount::hashed_usid);
+        let has_matching_session = self
+            .relay_session
+            .as_ref()
+            .is_some_and(|session| Some(session.route_id()) == local_route);
+        if self.account.is_none() {
+            ui.colored_label(
+                egui::Color32::YELLOW,
+                "Create or open a local account before connecting to the relay.",
+            );
+        } else {
+            if has_matching_session {
+                ui.colored_label(
+                    egui::Color32::LIGHT_GREEN,
+                    "Signed in to the relay for this local account.",
+                );
+            } else {
+                ui.label("This account is not signed in to the relay.");
+            }
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !pending,
+                        egui::Button::new(if pending {
+                            "Connecting…"
+                        } else {
+                            "Register and sign in"
+                        }),
+                    )
+                    .clicked()
+                {
+                    login_action = Some(true);
+                }
+                if ui
+                    .add_enabled(!pending, egui::Button::new("Sign in"))
+                    .clicked()
+                {
+                    login_action = Some(false);
+                }
+                if has_matching_session
+                    && ui
+                        .add_enabled(!pending, egui::Button::new("Sign out"))
+                        .clicked()
+                {
+                    if let Some(session) = self.relay_session.take() {
+                        let relay_url = self.relay_url.trim().to_owned();
+                        let (sender, receiver) = mpsc::channel();
+                        self.relay_task = Some(receiver);
+                        self.relay_error = None;
+                        thread::spawn(move || {
+                            let result = match RelayClient::new(&relay_url) {
+                                Ok(client) => match client.logout(&session) {
+                                    Ok(()) => Ok(()),
+                                    Err(error) => Err((session, error.to_string())),
+                                },
+                                Err(error) => Err((session, error.to_string())),
+                            };
+                            let _ = sender.send(RelayTaskOutput::Logout(result));
+                        });
+                    }
+                }
+            });
+        }
+        if let Some(register) = login_action {
+            if let Some(account) = self.account.as_ref() {
+                let usid = account.usid().to_owned();
+                let relay_url = self.relay_url.trim().to_owned();
+                let (sender, receiver) = mpsc::channel();
+                self.relay_task = Some(receiver);
+                self.relay_error = None;
+                thread::spawn(move || {
+                    let result = RelayClient::new(&relay_url)
+                        .map_err(|error| error.to_string())
+                        .and_then(|client| {
+                            LocalAccount::open(&usid)
+                                .map_err(|error| error.to_string())
+                                .and_then(|account| {
+                                    if register {
+                                        client.register_and_login(&account)
+                                    } else {
+                                        client.login(&account)
+                                    }
+                                    .map_err(|error| error.to_string())
+                                })
+                        });
+                    let _ = sender.send(RelayTaskOutput::Login(result));
+                });
+            }
+        }
+        if let Some(error) = &self.relay_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
     }
 }
 
@@ -1037,4 +1598,12 @@ fn mode_name(mode: Mode) -> &'static str {
 
 fn severity_name(severity: Severity) -> &'static str {
     severity.as_str()
+}
+
+fn short_route(route: &str) -> String {
+    if route.len() <= 16 {
+        route.to_owned()
+    } else {
+        format!("{}…{}", &route[..8], &route[route.len() - 8..])
+    }
 }
