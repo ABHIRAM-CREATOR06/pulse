@@ -296,7 +296,7 @@ impl SignalVault {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn open_with_test_key(root: &Path, account_id: &str, key: [u8; 32]) -> Self {
         Self::new(root, account_id, Some(Zeroizing::new(key))).expect("valid test account id")
     }

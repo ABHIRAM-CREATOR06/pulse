@@ -123,6 +123,18 @@ pub struct LocalAccount {
 }
 
 impl LocalAccount {
+    /// Creates a vault-backed account with an injected key for integration
+    /// tests. This API is compiled only with the `test-support` feature.
+    #[cfg(feature = "test-support")]
+    pub fn create_with_test_key(
+        root: &Path,
+        usid: &str,
+        key: [u8; 32],
+    ) -> Result<Self, AccountError> {
+        validate_usid(usid)?;
+        create_vault(usid, SignalVault::open_with_test_key(root, usid, key))
+    }
+
     /// Creates a new account and selects it as the active local profile.
     pub fn create() -> Result<Self, AccountError> {
         let mut secret = Zeroizing::new([0u8; 32]);

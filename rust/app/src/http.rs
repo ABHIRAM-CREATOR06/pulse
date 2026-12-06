@@ -393,7 +393,7 @@ mod tests {
     use axum::{body::to_bytes, http::Request};
     use libsignal_protocol::{IdentityKeyPair, KeyPair, kem};
     use pulse_core::{
-        account::{PublicOneTimePreKey, PublicSignedKey},
+        account::{LocalAccount, PublicOneTimePreKey, PublicSignedKey},
         relay_auth::sign_auth_challenge,
     };
     use rand::{SeedableRng, rngs::StdRng};
@@ -714,6 +714,250 @@ mod tests {
             .await
             .expect("reject revoked bearer token");
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn two_clients_exchange_encrypted_messages_through_authenticated_mailbox() {
+        let directory = tempfile::tempdir().expect("temporary integration data");
+        let alice_usid = "12".repeat(32);
+        let bob_usid = "34".repeat(32);
+        let alice = LocalAccount::create_with_test_key(
+            &directory.path().join("alice"),
+            &alice_usid,
+            [0xA1; 32],
+        )
+        .expect("create Alice test account");
+        let bob = LocalAccount::create_with_test_key(
+            &directory.path().join("bob"),
+            &bob_usid,
+            [0xB2; 32],
+        )
+        .expect("create Bob test account");
+
+        let auth =
+            RelayAuthStore::open(directory.path().join("relay.sqlite3")).expect("open relay auth");
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open relay mailbox");
+        let app = router(auth, mailbox);
+        let alice_token = register_and_login(&app, &alice).await;
+        let bob_token = register_and_login(&app, &bob).await;
+
+        let alice_fingerprint = alice
+            .contact_safety_number(&bob_usid, 1, &bob.public_bundle().identity_key)
+            .expect("calculate Alice's Bob fingerprint");
+        alice
+            .trust_contact(
+                "Bob",
+                &bob_usid,
+                1,
+                &bob.public_bundle().identity_key,
+                &alice_fingerprint,
+            )
+            .expect("trust Bob in Alice's vault");
+        let bob_fingerprint = bob
+            .contact_safety_number(&alice_usid, 1, &alice.public_bundle().identity_key)
+            .expect("calculate Bob's Alice fingerprint");
+        bob.trust_contact(
+            "Alice",
+            &alice_usid,
+            1,
+            &alice.public_bundle().identity_key,
+            &bob_fingerprint,
+        )
+        .expect("trust Alice in Bob's vault");
+
+        let response = app
+            .clone()
+            .oneshot(bearer_request(
+                "POST",
+                &format!("/v1/keys/{}/1/claim", bob.hashed_usid()),
+                &alice_token,
+            ))
+            .await
+            .expect("claim Bob's pre-key bundle");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bob_bundle: PublicDeviceBundle = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read Bob's pre-key bundle"),
+        )
+        .expect("parse Bob's pre-key bundle");
+        alice
+            .initiate_session(&bob_usid, &bob_bundle)
+            .expect("establish Alice-to-Bob post-quantum session");
+
+        let first_envelope = alice
+            .encrypt_for(&bob_usid, 1, b"hello Bob")
+            .expect("encrypt first message");
+        let response = app
+            .clone()
+            .oneshot(json_bearer_request(
+                "POST",
+                "/v1/messages",
+                &alice_token,
+                serde_json::json!({ "envelope": first_envelope }),
+            ))
+            .await
+            .expect("send Alice's ciphertext");
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+        let response = app
+            .clone()
+            .oneshot(bearer_request("GET", "/v1/messages", &bob_token))
+            .await
+            .expect("read Bob's inbox");
+        let mut bob_inbox: Vec<MailboxMessage> = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read Bob's mailbox response"),
+        )
+        .expect("parse Bob's inbox");
+        assert_eq!(bob_inbox.len(), 1);
+        assert_eq!(bob_inbox[0].sender_route, alice.hashed_usid());
+        let first = bob_inbox.remove(0);
+        assert_eq!(
+            bob.decrypt_from(&alice_usid, &first.envelope)
+                .expect("decrypt Alice's first message"),
+            b"hello Bob"
+        );
+        let response = app
+            .clone()
+            .oneshot(bearer_request(
+                "DELETE",
+                &format!("/v1/messages/{}", first.delivery_id),
+                &bob_token,
+            ))
+            .await
+            .expect("acknowledge Alice's message");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let reply = bob
+            .encrypt_for(&alice_usid, 1, b"hello Alice")
+            .expect("encrypt reply");
+        let response = app
+            .clone()
+            .oneshot(json_bearer_request(
+                "POST",
+                "/v1/messages",
+                &bob_token,
+                serde_json::json!({ "envelope": reply }),
+            ))
+            .await
+            .expect("send Bob's ciphertext");
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let response = app
+            .clone()
+            .oneshot(bearer_request("GET", "/v1/messages", &alice_token))
+            .await
+            .expect("read Alice's inbox");
+        let mut alice_inbox: Vec<MailboxMessage> = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read Alice's mailbox response"),
+        )
+        .expect("parse Alice's inbox");
+        assert_eq!(alice_inbox.len(), 1);
+        let reply = alice_inbox.remove(0);
+        assert_eq!(
+            alice
+                .decrypt_from(&bob_usid, &reply.envelope)
+                .expect("decrypt Bob's reply"),
+            b"hello Alice"
+        );
+        let response = app
+            .oneshot(bearer_request(
+                "DELETE",
+                &format!("/v1/messages/{}", reply.delivery_id),
+                &alice_token,
+            ))
+            .await
+            .expect("acknowledge Bob's reply");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    async fn register_and_login(app: &Router, account: &LocalAccount) -> String {
+        let route_id = account.hashed_usid();
+        let registration_challenge = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/v1/auth/challenge",
+                serde_json::json!({ "route_id": route_id, "device_id": 1 }),
+            ))
+            .await
+            .expect("request registration challenge");
+        let registration_challenge: ChallengeResponse = serde_json::from_slice(
+            &to_bytes(registration_challenge.into_body(), 32 * 1024)
+                .await
+                .expect("read registration challenge"),
+        )
+        .expect("parse registration challenge");
+        let nonce: [u8; 32] = hex::decode(&registration_challenge.nonce)
+            .expect("decode registration nonce")
+            .try_into()
+            .expect("registration nonce length");
+        let signature = account
+            .sign_relay_challenge(&nonce, registration_challenge.expires_at_unix_ms)
+            .expect("sign registration challenge");
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/v1/auth/register",
+                serde_json::json!({
+                    "bundle": account.public_bundle(),
+                    "nonce": registration_challenge.nonce,
+                    "signature": hex::encode(signature),
+                }),
+            ))
+            .await
+            .expect("register device");
+        assert_eq!(response.status(), StatusCode::CREATED);
+
+        let login_challenge = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/v1/auth/challenge",
+                serde_json::json!({ "route_id": route_id, "device_id": 1 }),
+            ))
+            .await
+            .expect("request login challenge");
+        let login_challenge: ChallengeResponse = serde_json::from_slice(
+            &to_bytes(login_challenge.into_body(), 32 * 1024)
+                .await
+                .expect("read login challenge"),
+        )
+        .expect("parse login challenge");
+        let nonce: [u8; 32] = hex::decode(&login_challenge.nonce)
+            .expect("decode login nonce")
+            .try_into()
+            .expect("login nonce length");
+        let signature = account
+            .sign_relay_challenge(&nonce, login_challenge.expires_at_unix_ms)
+            .expect("sign login challenge");
+        let response = app
+            .clone()
+            .oneshot(json_request(
+                "POST",
+                "/v1/auth/session",
+                serde_json::json!({
+                    "route_id": route_id,
+                    "device_id": 1,
+                    "nonce": login_challenge.nonce,
+                    "signature": hex::encode(signature),
+                }),
+            ))
+            .await
+            .expect("create bearer session");
+        assert_eq!(response.status(), StatusCode::OK);
+        let session: SessionResponse = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read bearer session"),
+        )
+        .expect("parse bearer session");
+        session.token
     }
 
     fn json_request(method: &str, uri: &str, body: serde_json::Value) -> Request<axum::body::Body> {

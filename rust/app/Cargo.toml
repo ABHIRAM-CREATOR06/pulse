@@ -20,5 +20,6 @@ tokio.workspace = true
 
 [dev-dependencies]
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal", rev = "b248c7c0fff748b3a105cdd224e9205144996b6c" }
+pulse-core = { path = "../core", features = ["test-support"] }
 tempfile = "3.27.0"
 tower = { version = "0.5.3", features = ["util"] }
