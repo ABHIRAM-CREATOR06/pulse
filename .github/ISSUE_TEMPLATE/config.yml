@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/ABHIRAM-CREATOR06/pulse/blob/main/SECURITY.md
+    about: Read the private reporting instructions. Do not post vulnerability details publicly.

@@ -78,3 +78,9 @@ The v2 brand kit defines Signal Ink `#080B0C`, Paper `#F7F8F8`, and Signal Lime 
 ## License
 
 Pulse is intended to use AGPL-3.0-only, matching the pinned libsignal license. Review the obligations for redistribution and app-store distribution before release.
+
+## Community
+
+- [Contributing guide](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Security Policy](SECURITY.md)
