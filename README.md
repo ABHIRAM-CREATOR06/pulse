@@ -61,7 +61,7 @@ The relay accepts loopback `PULSE_BIND_ADDR` values only. To expose it remotely,
 
 ## Security gates before remote exposure
 
-The mailbox contract is implemented for loopback development. Before remote exposure, add mailbox endpoint and two-client tests, verify retry/expiry/queue limits, complete corrupt-state recovery, and run the suite on Windows, Linux, and macOS. The existing Windows harness proves encrypted persistent ratchet continuation, explicit fingerprint trust, signed device registration, challenge replay rejection, token rotation/revocation, and atomic single-use key claims. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the remaining gates and evidence.
+The mailbox contract is implemented for loopback development. The desktop supports encrypted send/receive, review and explicit discard of unverified inbox rows, and authenticated one-time pre-key replenishment. Before remote exposure, add mailbox and refill endpoint/two-client tests, verify retry/expiry/queue limits, complete corrupt-state recovery, and run the suite on Windows, Linux, and macOS. Signed-prekey and Kyber-prekey rotation remain unimplemented. The existing Windows harness proves encrypted persistent ratchet continuation, explicit fingerprint trust, signed device registration, challenge replay rejection, token rotation/revocation, and atomic single-use key claims. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the remaining gates and evidence.
 
 ## Brand tokens
 

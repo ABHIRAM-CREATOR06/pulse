@@ -11,6 +11,7 @@
 - Desktop Settings can register/sign in/sign out; tokens stay in memory. Chats can claim a peer bundle after checking its identity against the verified contact, send encrypted envelopes, and check the inbox. The client decrypts only from verified contacts, commits locally, then acknowledges. Manual envelope exchange remains available. There is no file transfer, AT Protocol key discovery, or record publishing.
 - Mailboxes cap each recipient device at 100 messages/16 MiB and each sender device at 10,000 idempotency receipts. Messages and receipts expire after seven days; an hourly cleanup task removes expired rows. New routes currently have compile evidence only, not mailbox or two-client test coverage.
 - Unverified or undecryptable inbox rows appear in a desktop review list by abbreviated sender route/device, with an explicit recipient-scoped discard action.
+- The desktop can replenish up to 100 local one-time pre-keys. Fresh monotonically increasing IDs and pending-publication IDs are persisted in the encrypted account vault. The authenticated append-only relay route is idempotent for identical keys and records consumed public keys to make retries safe after a lost response.
 - Do not present the health endpoint as proof that messaging is ready.
 
 ## Commands
@@ -27,7 +28,7 @@ cargo run -p pulse-desktop
 ## Next implementation gates
 
 1. Add mailbox HTTP and two-client tests for sender metadata, recipient-scoped acknowledgements, idempotent retry, expiry/caps, malformed ciphertext, replay handling, and account isolation.
-2. Implement signed-prekey rotation and OPK refill, including recovery after a lost claim response.
+2. Implement signed-prekey and Kyber-prekey rotation; define retirement and expiry rules.
 3. Validate corrupt-state recovery and complete Windows, Linux, and macOS persistence/keyring/session/mailbox runs before remote deployment. ATProto record publishing stays disabled; the user authorized read-only validation only.
 
 ## Latest Windows checkpoint

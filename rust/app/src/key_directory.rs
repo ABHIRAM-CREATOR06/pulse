@@ -106,9 +106,22 @@ impl KeyDirectory {
                  route_id TEXT NOT NULL,
                  device_id INTEGER NOT NULL,
                  prekey_id INTEGER NOT NULL,
+                 public_key BLOB NOT NULL DEFAULT X'',
                  PRIMARY KEY (route_id, device_id, prekey_id)
              );",
         )?;
+        let has_consumed_key = connection
+            .prepare("PRAGMA table_info(consumed_prekeys)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<Result<Vec<_>, _>>()?
+            .iter()
+            .any(|name| name == "public_key");
+        if !has_consumed_key {
+            connection.execute_batch(
+                "ALTER TABLE consumed_prekeys
+                 ADD COLUMN public_key BLOB NOT NULL DEFAULT X'';",
+            )?;
+        }
         Ok(directory)
     }
 
@@ -206,6 +219,84 @@ impl KeyDirectory {
         Ok(())
     }
 
+    /// Adds freshly generated one-time pre-keys without resubmitting keys that
+    /// may already have been consumed from the directory.
+    pub fn append_prekeys(
+        &self,
+        route_id: &str,
+        device_id: u32,
+        bundle: &DeviceBundle,
+        one_time_prekeys: &[OneTimePreKey],
+    ) -> Result<(), KeyDirectoryError> {
+        validate_route_id(route_id)?;
+        validate_device_id(device_id)?;
+        if one_time_prekeys.is_empty() || one_time_prekeys.len() > MAX_ONE_TIME_PREKEYS {
+            return Err(KeyDirectoryError::InvalidBundle);
+        }
+        validate_bundle(bundle, one_time_prekeys)?;
+
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let identity: Option<Vec<u8>> = transaction
+            .query_row(
+                "SELECT identity_key FROM devices WHERE route_id = ?1 AND device_id = ?2",
+                params![route_id, device_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if identity.as_deref() != Some(bundle.identity_key.as_slice()) {
+            return Err(KeyDirectoryError::IdentityChanged);
+        }
+
+        let mut ids = std::collections::HashSet::with_capacity(one_time_prekeys.len());
+        for prekey in one_time_prekeys {
+            if prekey.id > 0x00ff_ffff
+                || prekey.public_key.len() > MAX_KEY_BYTES
+                || !ids.insert(prekey.id)
+            {
+                return Err(KeyDirectoryError::InvalidBundle);
+            }
+            let consumed_key: Option<Vec<u8>> = transaction
+                .query_row(
+                    "SELECT public_key FROM consumed_prekeys
+                     WHERE route_id = ?1 AND device_id = ?2 AND prekey_id = ?3",
+                    params![route_id, device_id, prekey.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if consumed_key
+                .as_deref()
+                .is_some_and(|key| key.is_empty() || key != prekey.public_key)
+            {
+                return Err(KeyDirectoryError::ReusedPreKey);
+            }
+            if consumed_key.is_some() {
+                continue;
+            }
+            let existing: Option<Vec<u8>> = transaction
+                .query_row(
+                    "SELECT public_key FROM one_time_prekeys
+                     WHERE route_id = ?1 AND device_id = ?2 AND prekey_id = ?3",
+                    params![route_id, device_id, prekey.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if existing
+                .as_deref()
+                .is_some_and(|value| value != prekey.public_key)
+            {
+                return Err(KeyDirectoryError::InvalidBundle);
+            }
+            transaction.execute(
+                "INSERT OR IGNORE INTO one_time_prekeys(route_id, device_id, prekey_id, public_key)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![route_id, device_id, prekey.id, prekey.public_key],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Atomically returns the public device bundle and consumes at most one
     /// one-time pre-key. A missing OPK is valid and returns `None`.
     pub fn claim_bundle(
@@ -262,9 +353,9 @@ impl KeyDirectory {
             .optional()?;
         if let Some(prekey) = &next_prekey {
             transaction.execute(
-                "INSERT INTO consumed_prekeys(route_id, device_id, prekey_id)
-                 VALUES (?1, ?2, ?3)",
-                params![route_id, device_id, prekey.id],
+                "INSERT INTO consumed_prekeys(route_id, device_id, prekey_id, public_key)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![route_id, device_id, prekey.id, prekey.public_key],
             )?;
             transaction.execute(
                 "DELETE FROM one_time_prekeys

@@ -162,6 +162,21 @@ impl RelayClient {
         Ok(())
     }
 
+    pub fn publish_one_time_prekeys(
+        &self,
+        session: &RelaySession,
+        prekeys: &[crate::account::PublicOneTimePreKey],
+    ) -> Result<(), RelayClientError> {
+        let response = self
+            .client
+            .post(self.endpoint("/v1/keys/self/prekeys"))
+            .bearer_auth(session.token_hex())
+            .json(&PublishOneTimePreKeysRequest { prekeys })
+            .send()?;
+        expect_status(response, StatusCode::NO_CONTENT)?;
+        Ok(())
+    }
+
     pub fn get_bundle(
         &self,
         session: &RelaySession,
@@ -324,6 +339,12 @@ struct SessionRequest {
 #[serde(deny_unknown_fields)]
 struct PublishRequest<'a> {
     bundle: &'a PublicDeviceBundle,
+}
+
+#[derive(Serialize)]
+#[serde(deny_unknown_fields)]
+struct PublishOneTimePreKeysRequest<'a> {
+    prekeys: &'a [crate::account::PublicOneTimePreKey],
 }
 
 #[derive(Deserialize)]

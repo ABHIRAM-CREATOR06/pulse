@@ -28,8 +28,18 @@ const DEVICE_ID: u32 = 1;
 const SIGNED_PREKEY_ID: u32 = 1;
 const KYBER_PREKEY_ID: u32 = 1;
 const INITIAL_ONE_TIME_PREKEYS: u32 = 100;
+const MAX_ONE_TIME_PREKEY_ID: u32 = 0x00ff_ffff;
+const ONE_TIME_PREKEY_INDEX_RECORD: &str = "one-time-prekey-index-v1";
 const CONTACTS_RECORD: &str = "verified-contacts-v1";
 const PUBLIC_BUNDLE_VERSION: u8 = 1;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneTimePreKeyIndex {
+    next_id: u32,
+    active_ids: Vec<u32>,
+    unpublished_ids: Vec<u32>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountError {
@@ -170,6 +180,67 @@ impl LocalAccount {
 
     pub fn public_bundle(&self) -> &PublicDeviceBundle {
         &self.public_bundle
+    }
+
+    /// Generates enough fresh one-time pre-keys to reach `target_count` and
+    /// returns all locally stored keys that still need relay publication.
+    /// Generated IDs are monotonic and never reused after consumption.
+    pub fn prepare_one_time_prekey_refill(
+        &self,
+        target_count: usize,
+    ) -> Result<Vec<PublicOneTimePreKey>, AccountError> {
+        let target_count = target_count.min(1000);
+        let transaction = self.vault.begin_signal_transaction()?;
+        let mut stores = transaction.stores();
+        let mut index = load_one_time_prekey_index(&transaction, &stores.pre_keys)?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        let mut os_rng = OsRng;
+        os_rng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| AccountError::Random)?;
+        let mut rng = StdRng::from_seed(*seed);
+        seed.zeroize();
+
+        let missing = target_count.saturating_sub(index.active_ids.len());
+        for _ in 0..missing {
+            if index.next_id == 0 || index.next_id > MAX_ONE_TIME_PREKEY_ID {
+                return Err(AccountError::InvalidEncryptedState);
+            }
+            let id = index.next_id;
+            index.next_id = id.saturating_add(1);
+            let prekey_id =
+                PreKeyId::try_from(id).map_err(|_| AccountError::InvalidEncryptedState)?;
+            let key_pair = KeyPair::generate(&mut rng);
+            let record = PreKeyRecord::new(prekey_id, &key_pair);
+            futures_executor::block_on(stores.pre_keys.save_pre_key(prekey_id, &record))?;
+            index.active_ids.push(id);
+            index.unpublished_ids.push(id);
+        }
+
+        let mut public_keys = Vec::with_capacity(index.unpublished_ids.len());
+        for id in &index.unpublished_ids {
+            let prekey_id =
+                PreKeyId::try_from(*id).map_err(|_| AccountError::InvalidEncryptedState)?;
+            let record = futures_executor::block_on(stores.pre_keys.get_pre_key(prekey_id))?;
+            public_keys.push(PublicOneTimePreKey {
+                id: *id,
+                public_key: record.public_key()?.serialize().to_vec(),
+            });
+        }
+        drop(stores);
+        save_one_time_prekey_index(&transaction, &index)?;
+        transaction.commit()?;
+        Ok(public_keys)
+    }
+
+    /// Marks pre-keys as published only after the relay confirms persistence.
+    pub fn mark_one_time_prekeys_published(&self, ids: &[u32]) -> Result<(), AccountError> {
+        let transaction = self.vault.begin_signal_transaction()?;
+        let mut index = load_one_time_prekey_index_without_store(&transaction)?;
+        index.unpublished_ids.retain(|id| !ids.contains(id));
+        save_one_time_prekey_index(&transaction, &index)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Signs a relay-issued challenge with this account's libsignal identity.
@@ -415,6 +486,7 @@ pub(crate) fn load_public_bundle(
     hashed_usid: String,
 ) -> Result<PublicDeviceBundle, AccountError> {
     let stores = transaction.stores();
+    let index = load_one_time_prekey_index(transaction, &stores.pre_keys)?;
     let bundle = futures_executor::block_on(async {
         let identity = stores.identities.get_identity_key_pair().await?;
         let registration_id = stores.identities.get_local_registration_id().await?;
@@ -422,8 +494,9 @@ pub(crate) fn load_public_bundle(
         let kyber_id: KyberPreKeyId = KYBER_PREKEY_ID.into();
         let signed = stores.signed_pre_keys.get_signed_pre_key(signed_id).await?;
         let kyber = stores.kyber_pre_keys.get_kyber_pre_key(kyber_id).await?;
-        let mut one_time_pre_keys = Vec::new();
-        for id in 1..=INITIAL_ONE_TIME_PREKEYS {
+        let mut one_time_pre_keys = Vec::with_capacity(index.active_ids.len());
+        for id in &index.active_ids {
+            let id = *id;
             let prekey_id: PreKeyId = id.into();
             match stores.pre_keys.get_pre_key(prekey_id).await {
                 Ok(prekey) => one_time_pre_keys.push(PublicOneTimePreKey {
@@ -455,6 +528,88 @@ pub(crate) fn load_public_bundle(
     })?;
     drop(stores);
     Ok(bundle)
+}
+
+fn load_one_time_prekey_index(
+    transaction: &crate::vault::SignalVaultTransaction,
+    store: &crate::vault::VaultPreKeyStore<'_>,
+) -> Result<OneTimePreKeyIndex, AccountError> {
+    let mut index = match transaction.load_app_record(ONE_TIME_PREKEY_INDEX_RECORD)? {
+        Some(bytes) => serde_json::from_slice::<OneTimePreKeyIndex>(&bytes)
+            .map_err(|_| AccountError::InvalidEncryptedState)?,
+        None => OneTimePreKeyIndex {
+            next_id: INITIAL_ONE_TIME_PREKEYS + 1,
+            active_ids: (1..=INITIAL_ONE_TIME_PREKEYS).collect(),
+            unpublished_ids: Vec::new(),
+        },
+    };
+    validate_one_time_prekey_index(&index)?;
+    let mut active_ids = Vec::with_capacity(index.active_ids.len());
+    for id in index.active_ids {
+        let prekey_id = PreKeyId::try_from(id).map_err(|_| AccountError::InvalidEncryptedState)?;
+        match futures_executor::block_on(store.get_pre_key(prekey_id)) {
+            Ok(_) => active_ids.push(id),
+            Err(libsignal_protocol::SignalProtocolError::InvalidPreKeyId) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    index.active_ids = active_ids;
+    let active_ids = &index.active_ids;
+    index.unpublished_ids.retain(|id| active_ids.contains(id));
+    save_one_time_prekey_index(transaction, &index)?;
+    Ok(index)
+}
+
+fn load_one_time_prekey_index_without_store(
+    transaction: &crate::vault::SignalVaultTransaction,
+) -> Result<OneTimePreKeyIndex, AccountError> {
+    match transaction.load_app_record(ONE_TIME_PREKEY_INDEX_RECORD)? {
+        Some(bytes) => {
+            let index: OneTimePreKeyIndex =
+                serde_json::from_slice(&bytes).map_err(|_| AccountError::InvalidEncryptedState)?;
+            validate_one_time_prekey_index(&index)?;
+            Ok(index)
+        }
+        None => Ok(OneTimePreKeyIndex {
+            next_id: INITIAL_ONE_TIME_PREKEYS + 1,
+            active_ids: (1..=INITIAL_ONE_TIME_PREKEYS).collect(),
+            unpublished_ids: Vec::new(),
+        }),
+    }
+}
+
+fn validate_one_time_prekey_index(index: &OneTimePreKeyIndex) -> Result<(), AccountError> {
+    if index.next_id == 0
+        || index.next_id > MAX_ONE_TIME_PREKEY_ID + 1
+        || index.active_ids.len() > 1000
+        || index.unpublished_ids.len() > 1000
+    {
+        return Err(AccountError::InvalidEncryptedState);
+    }
+    let mut active = std::collections::HashSet::with_capacity(index.active_ids.len());
+    if index.active_ids.iter().any(|id| {
+        *id == 0 || *id >= index.next_id || *id > MAX_ONE_TIME_PREKEY_ID || !active.insert(*id)
+    }) {
+        return Err(AccountError::InvalidEncryptedState);
+    }
+    let mut unpublished = std::collections::HashSet::with_capacity(index.unpublished_ids.len());
+    if index
+        .unpublished_ids
+        .iter()
+        .any(|id| !active.contains(id) || !unpublished.insert(*id))
+    {
+        return Err(AccountError::InvalidEncryptedState);
+    }
+    Ok(())
+}
+
+fn save_one_time_prekey_index(
+    transaction: &crate::vault::SignalVaultTransaction,
+    index: &OneTimePreKeyIndex,
+) -> Result<(), AccountError> {
+    let bytes = serde_json::to_vec(index).map_err(|_| AccountError::InvalidEncryptedState)?;
+    transaction.save_app_record(ONE_TIME_PREKEY_INDEX_RECORD, &bytes)?;
+    Ok(())
 }
 
 /// Validates public key encodings and identity signatures before a bundle is

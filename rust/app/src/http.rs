@@ -7,7 +7,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use pulse_core::{account::PublicDeviceBundle, messaging::EncryptedEnvelope};
+use pulse_core::{
+    account::{PublicDeviceBundle, PublicOneTimePreKey},
+    messaging::EncryptedEnvelope,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -35,6 +38,7 @@ pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
         .route("/v1/keys/{route_id}/{device_id}", get(get_bundle))
         .route("/v1/keys/{route_id}/{device_id}/claim", post(claim_bundle))
         .route("/v1/keys/self", put(publish_bundle))
+        .route("/v1/keys/self/prekeys", post(publish_one_time_prekeys))
         .route("/v1/messages", get(receive_messages).post(send_message))
         .route(
             "/v1/messages/{delivery_id}",
@@ -182,6 +186,12 @@ struct PublishRequest {
     bundle: PublicDeviceBundle,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublishOneTimePreKeysRequest {
+    prekeys: Vec<PublicOneTimePreKey>,
+}
+
 async fn publish_bundle(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -191,6 +201,20 @@ async fn publish_bundle(
     state
         .auth
         .publish_bundle(&principal.route_id, principal.device_id, &request.bundle)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn publish_one_time_prekeys(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<PublishOneTimePreKeysRequest>,
+) -> Result<StatusCode, ApiError> {
+    let (_, principal) = authenticated(&state.auth, &headers)?;
+    state.auth.publish_one_time_prekeys(
+        &principal.route_id,
+        principal.device_id,
+        &request.prekeys,
+    )?;
     Ok(StatusCode::NO_CONTENT)
 }
 

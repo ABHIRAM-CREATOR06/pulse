@@ -354,6 +354,50 @@ impl RelayAuthStore {
         Ok(())
     }
 
+    pub fn publish_one_time_prekeys(
+        &self,
+        route_id: &str,
+        device_id: u32,
+        prekeys: &[pulse_core::account::PublicOneTimePreKey],
+    ) -> Result<(), RelayAuthError> {
+        if device_id != 1 || prekeys.is_empty() || prekeys.len() > 1000 {
+            return Err(RelayAuthError::InvalidRequest);
+        }
+        let current = self
+            .key_directory
+            .get_bundle(route_id, device_id)?
+            .ok_or(RelayAuthError::UnknownDevice)?;
+        let bundle = PublicDeviceBundle {
+            version: 1,
+            hashed_usid: route_id.to_owned(),
+            device_id,
+            registration_id: current.registration_id,
+            identity_key: current.identity_key.clone(),
+            signed_pre_key: pulse_core::account::PublicSignedKey {
+                id: current.signed_pre_key.id,
+                public_key: current.signed_pre_key.public_key.clone(),
+                signature: current.signed_pre_key.signature.clone(),
+            },
+            kyber_pre_key: pulse_core::account::PublicSignedKey {
+                id: current.kyber_pre_key.id,
+                public_key: current.kyber_pre_key.public_key.clone(),
+                signature: current.kyber_pre_key.signature.clone(),
+            },
+            one_time_pre_keys: prekeys.to_vec(),
+        };
+        validate_public_device_bundle(&bundle).map_err(|_| RelayAuthError::InvalidRequest)?;
+        let one_time_prekeys = prekeys
+            .iter()
+            .map(|key| OneTimePreKey {
+                id: key.id,
+                public_key: key.public_key.clone(),
+            })
+            .collect::<Vec<_>>();
+        self.key_directory
+            .append_prekeys(route_id, device_id, &current, &one_time_prekeys)?;
+        Ok(())
+    }
+
     fn consume_challenge(
         &self,
         route_id: &str,

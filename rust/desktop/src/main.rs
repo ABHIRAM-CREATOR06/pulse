@@ -60,6 +60,7 @@ struct PulseDesktop {
     relay_task: Option<mpsc::Receiver<RelayTaskOutput>>,
     relay_error: Option<String>,
     relay_key_task: Option<mpsc::Receiver<Result<(), String>>>,
+    relay_refill_task: Option<mpsc::Receiver<Result<usize, String>>>,
     relay_send_task: Option<mpsc::Receiver<Result<i64, String>>>,
     relay_send_status: Option<String>,
     relay_inbox_task: Option<mpsc::Receiver<Result<InboxOutcome, String>>>,
@@ -150,6 +151,7 @@ impl Default for PulseDesktop {
             relay_task: None,
             relay_error: None,
             relay_key_task: None,
+            relay_refill_task: None,
             relay_send_task: None,
             relay_send_status: None,
             relay_inbox_task: None,
@@ -303,6 +305,24 @@ impl eframe::App for PulseDesktop {
                 Err(error) => format!("Relay session setup failed: {error}"),
             });
         }
+        let completed_refill = self
+            .relay_refill_task
+            .as_ref()
+            .and_then(|receiver| match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Pre-key refill stopped unexpectedly.".into()))
+                }
+                Err(mpsc::TryRecvError::Empty) => None,
+            });
+        if let Some(result) = completed_refill {
+            self.relay_refill_task = None;
+            self.session_status = Some(match result {
+                Ok(0) => "Relay one-time pre-keys are already topped up.".into(),
+                Ok(count) => format!("Published {count} fresh one-time pre-keys to the relay."),
+                Err(error) => format!("Could not replenish relay pre-keys: {error}"),
+            });
+        }
         let completed_send =
             self.relay_send_task
                 .as_ref()
@@ -372,6 +392,7 @@ impl eframe::App for PulseDesktop {
             || self.account_task.is_some()
             || self.relay_task.is_some()
             || self.relay_key_task.is_some()
+            || self.relay_refill_task.is_some()
             || self.relay_send_task.is_some()
             || self.relay_inbox_task.is_some()
             || self.relay_discard_task.is_some()
@@ -926,6 +947,50 @@ impl PulseDesktop {
                             account
                                 .initiate_session(&contact.usid, &claimed)
                                 .map_err(|error| error.to_string())
+                        });
+                    let _ = sender.send(result);
+                });
+            }
+
+            let refill_pending = self.relay_refill_task.is_some();
+            if ui
+                .add_enabled(
+                    !refill_pending,
+                    egui::Button::new(if refill_pending {
+                        "Replenishing one-time keys…"
+                    } else {
+                        "Replenish relay one-time keys"
+                    }),
+                )
+                .clicked()
+            {
+                let relay_url = self.relay_url.trim().to_owned();
+                let local_usid = Zeroizing::new(account.usid().to_owned());
+                let session_for_refill = session.clone();
+                let (sender, receiver) = mpsc::channel();
+                self.relay_refill_task = Some(receiver);
+                self.session_status = None;
+                thread::spawn(move || {
+                    let result = RelayClient::new(&relay_url)
+                        .map_err(|error| error.to_string())
+                        .and_then(|client| {
+                            let account = LocalAccount::open(&local_usid)
+                                .map_err(|error| error.to_string())?;
+                            let prekeys = account
+                                .prepare_one_time_prekey_refill(100)
+                                .map_err(|error| error.to_string())?;
+                            if prekeys.is_empty() {
+                                return Ok(0);
+                            }
+                            let published_ids =
+                                prekeys.iter().map(|prekey| prekey.id).collect::<Vec<_>>();
+                            client
+                                .publish_one_time_prekeys(&session_for_refill, &prekeys)
+                                .map_err(|error| error.to_string())?;
+                            account
+                                .mark_one_time_prekeys_published(&published_ids)
+                                .map_err(|error| error.to_string())?;
+                            Ok(prekeys.len())
                         });
                     let _ = sender.send(result);
                 });
