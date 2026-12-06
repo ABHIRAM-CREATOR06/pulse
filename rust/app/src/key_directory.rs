@@ -577,6 +577,45 @@ mod tests {
     }
 
     #[test]
+    fn appended_prekeys_are_idempotent_even_after_claim() {
+        let directory = tempfile::tempdir().expect("temporary key directory");
+        let key_directory = KeyDirectory::open(directory.path().join("keys.sqlite3"))
+            .expect("initialize key directory");
+        let route = route_id();
+        let bundle = sample_bundle();
+        key_directory
+            .publish_device(&route, 1, &bundle, &[])
+            .expect("publish device");
+        let key = OneTimePreKey {
+            id: 101,
+            public_key: vec![6; 33],
+        };
+
+        key_directory
+            .append_prekeys(&route, 1, &bundle, std::slice::from_ref(&key))
+            .expect("append fresh key");
+        key_directory
+            .append_prekeys(&route, 1, &bundle, std::slice::from_ref(&key))
+            .expect("repeat append before claim");
+        key_directory
+            .claim_bundle(&route, 1)
+            .expect("claim bundle")
+            .expect("registered device");
+        key_directory
+            .append_prekeys(&route, 1, &bundle, std::slice::from_ref(&key))
+            .expect("repeat append after claim");
+
+        let reused_id = OneTimePreKey {
+            id: key.id,
+            public_key: vec![7; 33],
+        };
+        assert!(matches!(
+            key_directory.append_prekeys(&route, 1, &bundle, &[reused_id]),
+            Err(KeyDirectoryError::ReusedPreKey)
+        ));
+    }
+
+    #[test]
     fn claim_fails_closed_for_invalid_route_and_device_ids() {
         let directory = tempfile::tempdir().expect("temporary key directory");
         let key_directory = KeyDirectory::open(directory.path().join("keys.sqlite3"))

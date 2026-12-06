@@ -706,6 +706,62 @@ mod tests {
     }
 
     #[test]
+    fn one_time_prekey_refill_uses_fresh_ids_and_remembers_pending_publication() {
+        let directory = tempfile::tempdir().expect("temporary account data directory");
+        let usid = "ef".repeat(32);
+        let vault = SignalVault::open_with_test_key(directory.path(), &usid, [0x52; 32]);
+        let account = create_vault(&usid, vault).expect("create local protocol account");
+
+        let transaction = account
+            .vault
+            .begin_signal_transaction()
+            .expect("begin OPK consumption");
+        let mut stores = transaction.stores();
+        for id in 1..=10 {
+            futures_executor::block_on(stores.pre_keys.remove_pre_key(id.into()))
+                .expect("consume local one-time key");
+        }
+        drop(stores);
+        transaction.commit().expect("persist consumed OPKs");
+
+        let pending = account
+            .prepare_one_time_prekey_refill(INITIAL_ONE_TIME_PREKEYS as usize)
+            .expect("prepare OPK refill");
+        assert_eq!(pending.len(), 10);
+        assert_eq!(
+            pending.iter().map(|key| key.id).collect::<Vec<_>>(),
+            (101..=110).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            account
+                .prepare_one_time_prekey_refill(INITIAL_ONE_TIME_PREKEYS as usize)
+                .expect("retry pending publication"),
+            pending
+        );
+
+        let ids = pending.iter().map(|key| key.id).collect::<Vec<_>>();
+        account
+            .mark_one_time_prekeys_published(&ids)
+            .expect("acknowledge relay publication");
+        assert!(
+            account
+                .prepare_one_time_prekey_refill(INITIAL_ONE_TIME_PREKEYS as usize)
+                .expect("check topped-up key count")
+                .is_empty()
+        );
+
+        let transaction = account
+            .vault
+            .begin_signal_transaction()
+            .expect("read bundle");
+        let bundle = load_public_bundle(&transaction, account.hashed_usid().to_owned())
+            .expect("load replenished bundle");
+        assert_eq!(bundle.one_time_pre_keys.len(), 100);
+        assert!(bundle.one_time_pre_keys.iter().all(|key| key.id > 10));
+        transaction.commit().expect("finish bundle read");
+    }
+
+    #[test]
     fn invalid_usids_are_rejected_before_vault_access() {
         assert!(matches!(
             validate_usid("short"),

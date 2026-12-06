@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, and an encrypted relay mailbox are implemented. The new mailbox path has compile-check evidence only and still needs endpoint and two-client tests across the supported operating systems. Do not use this build for sensitive communications.
+> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, and an encrypted relay mailbox are implemented. The Windows workspace suite passes 30 tests, but mailbox HTTP delivery still needs endpoint and two-client coverage, and macOS/Linux verification is pending. Do not use this build for sensitive communications.
 
 ## What is Pulse?
 
@@ -28,6 +28,14 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 ## Build and run
 
 Requirements: Rust 1.95 or newer, Cargo, a C/C++ toolchain and CMake, plus `protoc` on `PATH` for SPQR's generated protobufs.
+
+Run workspace tests from the repository root with:
+
+```powershell
+cargo test --manifest-path rust/Cargo.toml --workspace --locked
+```
+
+If Cargo reports that `protoc` is missing, install Protobuf 36.2 and add its `bin` directory to `PATH`, or set `PROTOC` to the full path of `protoc.exe` before running Cargo.
 
 ```powershell
 cd rust

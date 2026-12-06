@@ -1086,10 +1086,14 @@ mod tests {
             .create_account(IdentityKeyPair::generate(&mut rng), 7)
             .expect("create account");
         let no_key = SignalVault::open_in(directory.path(), "account").expect("open handle");
-        assert!(matches!(
-            no_key.begin_signal_transaction(),
-            Err(VaultError::Keyring(_))
-        ));
+        match no_key.begin_signal_transaction() {
+            Err(VaultError::MissingAccountKey | VaultError::Keyring(_)) => {}
+            Err(error) => panic!("missing key failed with an unexpected error: {error:?}"),
+            Ok(transaction) => {
+                drop(transaction);
+                panic!("vault opened without its account key")
+            }
+        }
     }
 
     #[test]
