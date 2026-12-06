@@ -340,3 +340,87 @@ fn validate_route(route: &str) -> Result<(), MailboxError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulse_core::messaging::CiphertextKind;
+
+    fn envelope(id: &str, ciphertext: &str) -> EncryptedEnvelope {
+        EncryptedEnvelope {
+            v: 1,
+            id: id.to_owned(),
+            recipient: "aa".repeat(32),
+            recipient_device: 1,
+            kind: CiphertextKind::Signal,
+            ciphertext: ciphertext.to_owned(),
+        }
+    }
+
+    #[test]
+    fn enqueue_is_idempotent_and_acknowledgement_is_recipient_scoped() {
+        let directory = tempfile::tempdir().expect("temporary mailbox database");
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open mailbox");
+        let sender = "bb".repeat(32);
+        let recipient = "aa".repeat(32);
+        let message = envelope(&"01".repeat(16), "AQI=");
+
+        let delivery_id = mailbox
+            .enqueue(&sender, 1, &message, 1_000)
+            .expect("enqueue message");
+        assert_eq!(
+            mailbox
+                .enqueue(&sender, 1, &message, 1_001)
+                .expect("repeat identical submission"),
+            delivery_id
+        );
+        let mut conflicting = message.clone();
+        conflicting.ciphertext = "AwQ=".into();
+        assert!(matches!(
+            mailbox.enqueue(&sender, 1, &conflicting, 1_002),
+            Err(MailboxError::IdempotencyConflict)
+        ));
+
+        let inbox = mailbox
+            .receive(&recipient, 1, 1_003)
+            .expect("read recipient mailbox");
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].sender_route, sender);
+        mailbox
+            .acknowledge(&"cc".repeat(32), 1, delivery_id)
+            .expect("unrelated device acknowledgement is harmless");
+        assert_eq!(mailbox.receive(&recipient, 1, 1_004).unwrap().len(), 1);
+        mailbox
+            .acknowledge(&recipient, 1, delivery_id)
+            .expect("acknowledge recipient message");
+        mailbox
+            .acknowledge(&recipient, 1, delivery_id)
+            .expect("acknowledgement is idempotent");
+        assert!(mailbox.receive(&recipient, 1, 1_005).unwrap().is_empty());
+    }
+
+    #[test]
+    fn expired_messages_and_idempotency_receipts_are_purged() {
+        let directory = tempfile::tempdir().expect("temporary mailbox database");
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open mailbox");
+        let sender = "bb".repeat(32);
+        let recipient = "aa".repeat(32);
+        let message = envelope(&"02".repeat(16), "AQI=");
+        let first_id = mailbox
+            .enqueue(&sender, 1, &message, 10_000)
+            .expect("enqueue message");
+        let after_expiry = 10_000 + MESSAGE_TTL_MS;
+        assert!(
+            mailbox
+                .receive(&recipient, 1, after_expiry)
+                .expect("read after expiry")
+                .is_empty()
+        );
+        let replacement_id = mailbox
+            .enqueue(&sender, 1, &message, after_expiry + 1)
+            .expect("expired message ID can be used again");
+        assert_ne!(replacement_id, first_id);
+    }
+}

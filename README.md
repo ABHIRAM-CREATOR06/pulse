@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, and an encrypted relay mailbox are implemented. The Windows workspace suite passes 30 tests, but mailbox HTTP delivery still needs endpoint and two-client coverage, and macOS/Linux verification is pending. Do not use this build for sensitive communications.
+> **Development status:** Desktop relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, and an encrypted relay mailbox are implemented. The Windows workspace suite passes 32 tests, including mailbox HTTP and queue behavior; two-client coverage and macOS/Linux verification remain pending. Do not use this build for sensitive communications.
 
 ## What is Pulse?
 
@@ -69,7 +69,7 @@ The relay accepts loopback `PULSE_BIND_ADDR` values only. To expose it remotely,
 
 ## Security gates before remote exposure
 
-The mailbox contract is implemented for loopback development. The desktop supports encrypted send/receive, review and explicit discard of unverified inbox rows, and authenticated one-time pre-key replenishment. Before remote exposure, add mailbox and refill endpoint/two-client tests, verify retry/expiry/queue limits, complete corrupt-state recovery, and run the suite on Windows, Linux, and macOS. Signed-prekey and Kyber-prekey rotation remain unimplemented. The existing Windows harness proves encrypted persistent ratchet continuation, explicit fingerprint trust, signed device registration, challenge replay rejection, token rotation/revocation, and atomic single-use key claims. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the remaining gates and evidence.
+The mailbox contract is implemented for loopback development. The desktop supports encrypted send/receive, review and explicit discard of unverified inbox rows, and authenticated one-time pre-key replenishment. Current tests cover queue expiry/idempotency and authenticated HTTP send/inbox/ack; before remote exposure, add two-client coverage, finish retry/abuse-limit coverage, complete corrupt-state recovery, and run the suite on Windows, Linux, and macOS. Signed-prekey and Kyber-prekey rotation remain unimplemented. The existing Windows harness proves encrypted persistent ratchet continuation, explicit fingerprint trust, signed device registration, challenge replay rejection, token rotation/revocation, and atomic single-use key claims. See [`rust/PROTOCOL.md`](rust/PROTOCOL.md) for the remaining gates and evidence.
 
 ## Brand tokens
 

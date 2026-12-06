@@ -10,4 +10,4 @@ cargo run -p pulse-desktop
 
 Run the relay separately with `cargo run -p pulse-app`. `PULSE_BIND_ADDR` may select a loopback address and `PULSE_RELAY_DB` selects the SQLite path. Non-loopback binding is rejected. Do not expose the experimental mailbox remotely until its security gates pass; remote deployment will require a TLS reverse proxy and transport-level rate limiting. File transfer, DID-document verification, and AT Protocol publishing are not implemented. This is an early development build and makes no end-to-end security claim.
 
-The GitHub Actions workflow checks formatting, tests the workspace, and builds the workspace on Windows, macOS, and Linux. The 30-test workspace suite passes locally on Windows MSVC; the recent keyring assertion fix still needs hosted macOS and Windows reruns.
+The GitHub Actions workflow checks formatting, tests the workspace, and builds the workspace on Windows, macOS, and Linux. The 32-test workspace suite passes locally on Windows MSVC; the recent keyring assertion fix still needs hosted macOS and Windows reruns.

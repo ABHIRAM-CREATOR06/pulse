@@ -224,7 +224,7 @@ struct SendMessageRequest {
     envelope: EncryptedEnvelope,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct SendMessageResponse {
     delivery_id: i64,
 }
@@ -585,6 +585,76 @@ mod tests {
         .expect("parse claimed bundle");
         assert_eq!(claimed.one_time_pre_keys.len(), 1);
         assert_eq!(claimed.one_time_pre_keys[0].id, 7);
+
+        let send_request = || {
+            json_bearer_request(
+                "POST",
+                "/v1/messages",
+                &session.token,
+                serde_json::json!({
+                    "envelope": {
+                        "v": 1,
+                        "id": "ab".repeat(16),
+                        "recipient": route_id,
+                        "recipientDevice": 1,
+                        "kind": "signal",
+                        "ciphertext": "AQI="
+                    }
+                }),
+            )
+        };
+        let response = app
+            .clone()
+            .oneshot(send_request())
+            .await
+            .expect("submit authenticated ciphertext");
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        let delivery: SendMessageResponse = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read delivery receipt"),
+        )
+        .expect("parse delivery receipt");
+
+        let response = app
+            .clone()
+            .oneshot(send_request())
+            .await
+            .expect("retry identical ciphertext");
+        let retry: SendMessageResponse = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read retry receipt"),
+        )
+        .expect("parse retry receipt");
+        assert_eq!(retry.delivery_id, delivery.delivery_id);
+
+        let response = app
+            .clone()
+            .oneshot(bearer_request("GET", "/v1/messages", &session.token))
+            .await
+            .expect("read authenticated inbox");
+        assert_eq!(response.status(), StatusCode::OK);
+        let messages: Vec<MailboxMessage> = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read inbox payload"),
+        )
+        .expect("parse inbox");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].delivery_id, delivery.delivery_id);
+        assert_eq!(messages[0].sender_route, route_id);
+
+        let response = app
+            .clone()
+            .oneshot(bearer_request(
+                "DELETE",
+                &format!("/v1/messages/{}", delivery.delivery_id),
+                &session.token,
+            ))
+            .await
+            .expect("acknowledge inbox row");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
 
         let response = app
             .clone()
