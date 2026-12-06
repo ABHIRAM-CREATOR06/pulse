@@ -586,6 +586,49 @@ mod tests {
         assert_eq!(claimed.one_time_pre_keys.len(), 1);
         assert_eq!(claimed.one_time_pre_keys[0].id, 7);
 
+        let appended_pair = KeyPair::generate(&mut rng);
+        let appended_prekey = PublicOneTimePreKey {
+            id: 8,
+            public_key: appended_pair.public_key.serialize().to_vec(),
+        };
+        let append_prekey_request = || {
+            json_bearer_request(
+                "POST",
+                "/v1/keys/self/prekeys",
+                &session.token,
+                serde_json::json!({ "prekeys": [appended_prekey.clone()] }),
+            )
+        };
+        let response = app
+            .clone()
+            .oneshot(append_prekey_request())
+            .await
+            .expect("publish fresh authenticated one-time pre-key");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .clone()
+            .oneshot(append_prekey_request())
+            .await
+            .expect("retry one-time pre-key publication");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = app
+            .clone()
+            .oneshot(bearer_request(
+                "POST",
+                &format!("/v1/keys/{route_id}/1/claim"),
+                &session.token,
+            ))
+            .await
+            .expect("claim appended one-time pre-key");
+        let replenished: PublicDeviceBundle = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read appended pre-key claim"),
+        )
+        .expect("parse appended pre-key claim");
+        assert_eq!(replenished.one_time_pre_keys.len(), 1);
+        assert_eq!(replenished.one_time_pre_keys[0].id, 8);
+
         let send_request = || {
             json_bearer_request(
                 "POST",

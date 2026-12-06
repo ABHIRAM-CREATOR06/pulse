@@ -33,7 +33,7 @@ cargo run -p pulse-desktop
 
 ## Latest Windows checkpoint
 
-On Windows MSVC, the workspace suite now passes 32 tests (20 core, 12 app), including OPK refill/index recovery, append-publication idempotency, mailbox expiry/idempotency, authenticated HTTP send/inbox/ACK, and libsignal ratchet coverage. `cargo fmt --check`, workspace `cargo check --locked --offline`, and the earlier workspace build pass. Full two-client mailbox flow remains untested. GitHub Actions passes `GITHUB_TOKEN` to `arduino/setup-protoc` to avoid the unauthenticated API rate limit; the keyring assertion fix was pushed and the hosted rerun is in progress. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
+On Windows MSVC, the workspace suite now passes 32 tests (20 core, 12 app), including OPK refill/index recovery, append-publication idempotency, mailbox expiry/idempotency, authenticated HTTP OPK publish/claim and mailbox send/retry/inbox/ACK, and libsignal ratchet coverage. `cargo fmt --check`, workspace `cargo check --locked --offline`, and the earlier workspace build pass. Full two-client mailbox flow remains untested. GitHub Actions passes `GITHUB_TOKEN` to `arduino/setup-protoc` to avoid the unauthenticated API rate limit; the keyring assertion fix was pushed and the hosted rerun is in progress. Use `C:\Users\abhir\AppData\Local\Temp\pulse-protoc-36.2\bin\protoc.exe` and keep build artifacts outside the repository.
 
 ## Files to read first
 
