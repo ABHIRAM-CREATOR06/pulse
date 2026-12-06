@@ -21,6 +21,7 @@
 
 # Rust, JavaScript, and build output.
 **/target/
+**/.tools/
 **/node_modules/
 **/dist/
 **/build/
