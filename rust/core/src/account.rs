@@ -29,6 +29,7 @@ const SIGNED_PREKEY_ID: u32 = 1;
 const KYBER_PREKEY_ID: u32 = 1;
 const PREKEY_BUNDLE_STATE_RECORD: &str = "signed-prekey-state-v1";
 const MAX_SIGNED_PREKEY_ID: u32 = 0x00ff_ffff;
+const SIGNED_PREKEY_ROTATION_INTERVAL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const INITIAL_ONE_TIME_PREKEYS: u32 = 100;
 const MAX_ONE_TIME_PREKEY_ID: u32 = 0x00ff_ffff;
 const ONE_TIME_PREKEY_INDEX_RECORD: &str = "one-time-prekey-index-v1";
@@ -50,6 +51,8 @@ struct SignedPreKeyState {
     next_signed_id: u32,
     kyber_id: u32,
     next_kyber_id: u32,
+    #[serde(default)]
+    last_rotated_at_ms: u64,
     pending_publication: bool,
 }
 
@@ -60,6 +63,7 @@ impl Default for SignedPreKeyState {
             next_signed_id: SIGNED_PREKEY_ID + 1,
             kyber_id: KYBER_PREKEY_ID,
             next_kyber_id: KYBER_PREKEY_ID + 1,
+            last_rotated_at_ms: 0,
             pending_publication: false,
         }
     }
@@ -284,12 +288,24 @@ impl LocalAccount {
         state.next_signed_id = signed_id.saturating_add(1);
         state.kyber_id = kyber_id;
         state.next_kyber_id = kyber_id.saturating_add(1);
+        state.last_rotated_at_ms = now;
         state.pending_publication = true;
         save_signed_prekey_state(&transaction, &state)?;
         let bundle = load_public_bundle(&transaction, self.hashed_usid.clone())?;
         transaction.commit()?;
         self.public_bundle = bundle.clone();
         Ok(bundle)
+    }
+
+    /// Returns whether the signed EC and Kyber keys have reached the local
+    /// seven-day refresh interval. It never deletes retired private keys.
+    pub fn signed_prekeys_rotation_due(&self) -> Result<bool, AccountError> {
+        let now = unix_time_ms()?;
+        let transaction = self.vault.begin_signal_transaction()?;
+        let state = load_signed_prekey_state(&transaction)?;
+        transaction.commit()?;
+        Ok(state.last_rotated_at_ms == 0
+            || now.saturating_sub(state.last_rotated_at_ms) >= SIGNED_PREKEY_ROTATION_INTERVAL_MS)
     }
 
     /// Returns whether a rotated bundle still needs relay acknowledgement.
@@ -598,6 +614,9 @@ pub(crate) fn create_vault(usid: &str, vault: SignalVault) -> Result<LocalAccoun
         &one_time_pre_keys,
     )?;
     let transaction = vault.begin_signal_transaction()?;
+    let mut state = SignedPreKeyState::default();
+    state.last_rotated_at_ms = now;
+    save_signed_prekey_state(&transaction, &state)?;
     let public_bundle = load_public_bundle(&transaction, hashed_usid(usid))?;
     transaction.commit()?;
 

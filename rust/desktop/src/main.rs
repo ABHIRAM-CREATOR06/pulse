@@ -104,7 +104,7 @@ struct PulseDesktop {
 }
 
 enum RelayTaskOutput {
-    Login(Result<RelaySession, String>),
+    Login(Result<(RelaySession, LocalAccount, Option<String>), String>),
     Logout(Result<(), (RelaySession, String)>),
 }
 
@@ -271,14 +271,17 @@ impl eframe::App for PulseDesktop {
         if let Some(result) = completed_relay {
             self.relay_task = None;
             match result {
-                RelayTaskOutput::Login(Ok(session)) => {
-                    if self
-                        .account
-                        .as_ref()
-                        .is_some_and(|account| account.hashed_usid() == session.route_id())
+                RelayTaskOutput::Login(Ok((session, account, key_status))) => {
+                    if account.hashed_usid() == session.route_id()
+                        && self
+                            .account
+                            .as_ref()
+                            .is_some_and(|current| current.hashed_usid() == account.hashed_usid())
                     {
+                        self.account = Some(account);
                         self.relay_session = Some(session);
                         self.relay_error = None;
+                        self.session_status = key_status;
                     } else {
                         self.relay_session = None;
                         self.relay_error =
@@ -1825,16 +1828,51 @@ impl PulseDesktop {
                     let result = RelayClient::new(&relay_url)
                         .map_err(|error| error.to_string())
                         .and_then(|client| {
-                            LocalAccount::open(&usid)
-                                .map_err(|error| error.to_string())
-                                .and_then(|account| {
-                                    if register {
-                                        client.register_and_login(&account)
+                            let mut account =
+                                LocalAccount::open(&usid).map_err(|error| error.to_string())?;
+                            let session = if register {
+                                client.register_and_login(&account)
+                            } else {
+                                client.login(&account)
+                            }
+                            .map_err(|error| error.to_string())?;
+
+                            let key_status = match account
+                                .signed_prekeys_pending_publication()
+                                .and_then(|pending| {
+                                    account
+                                        .signed_prekeys_rotation_due()
+                                        .map(|due| (pending, due))
+                                }) {
+                                Ok((pending, due)) if pending || due => {
+                                    let rotation_result = if due && !pending {
+                                        account.rotate_signed_prekeys().map(|_| ())
                                     } else {
-                                        client.login(&account)
-                                    }
-                                    .map_err(|error| error.to_string())
-                                })
+                                        Ok(())
+                                    };
+                                    rotation_result
+                                        .map_err(|error| error.to_string())
+                                        .and_then(|()| {
+                                            client
+                                                .publish_bundle(&session, account.public_bundle())
+                                                .map_err(|error| error.to_string())
+                                        })
+                                        .and_then(|()| {
+                                            account
+                                                .mark_signed_prekeys_published()
+                                                .map_err(|error| error.to_string())
+                                        })
+                                        .err()
+                                        .map(|error| {
+                                            format!("Signed pre-key refresh will retry: {error}")
+                                        })
+                                }
+                                Ok(_) => None,
+                                Err(error) => {
+                                    Some(format!("Could not check signed pre-key refresh: {error}"))
+                                }
+                            };
+                            Ok((session, account, key_status))
                         });
                     let _ = sender.send(RelayTaskOutput::Login(result));
                 });

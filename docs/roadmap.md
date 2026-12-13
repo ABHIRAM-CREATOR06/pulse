@@ -14,7 +14,7 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 - [x] Implemented relay challenge authentication, device registration, rotating bearer sessions, key publication/discovery, and atomic one-time pre-key claims.
 - [x] Implemented the loopback SQLite mailbox with encrypted-envelope delivery, deduplication, expiry, bounded queues, inbox acknowledgement, and sender/device isolation.
 - [x] Connected desktop relay sign-in, verified-contact session setup, encrypted send/receive, local commit before acknowledgement, unverified-message review/discard, and one-time pre-key replenishment.
-- [x] Added user-triggered signed EC/Kyber pre-key rotation, encrypted retention of retired private keys, retryable relay publication, and relay rollback/reuse rejection.
+- [x] Added signed EC/Kyber pre-key rotation, encrypted retention of retired private keys, retryable relay publication, relay rollback/reuse rejection, and seven-day refresh on authenticated sign-in.
 - [x] Added bounded per-peer rate limits for relay challenges, registration, sessions, message send/receive, and one-time pre-key claims.
 - [x] Added Windows `protoc` setup/test automation and a Windows-tested two-client messaging and vault recovery suite.
 - [x] Added `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, GitHub bug/feature issue forms, and a pull request template.
@@ -27,7 +27,7 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 
 ## Pending before any remote relay deployment
 
-- [ ] Define expiry and scheduled rotation, replenishment thresholds, and last-resort Kyber-key reuse behavior. User-triggered rotation, retired-key retention, retryable publication, and relay rollback protection are implemented; expiry and automatic scheduling remain open.
+- [ ] Define key expiry, background scheduling while the app is open, replenishment thresholds, and last-resort Kyber-key reuse behavior. Seven-day age-based refresh runs on authenticated sign-in; it does not delete retired private keys, and background scheduling remains open.
 - [ ] Complete the remaining abuse gates: trusted-proxy client IP handling, deployment-wide rate limits, and operational request limits. The current per-peer limiter is in-memory and intended for the loopback prototype.
 - [ ] Complete cross-platform persistence and recovery validation, then review the full threat model and operational hardening.
 - [ ] Deploy only behind TLS termination and transport-level rate limiting after the preceding gates pass. The relay intentionally binds to loopback today.
