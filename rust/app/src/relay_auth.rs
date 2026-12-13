@@ -1,6 +1,7 @@
 //! Persistent, one-use challenge authentication for registered relay devices.
 
 use std::{
+    net::IpAddr,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -20,6 +21,7 @@ use crate::key_directory::{
 const CHALLENGE_TTL_MS: u64 = 120_000;
 const SESSION_TTL_MS: u64 = 900_000;
 const MAX_PENDING_CHALLENGES: u32 = 4;
+const MAX_RATE_LIMIT_KEYS: i64 = 16_384;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RelayAuthError {
@@ -101,7 +103,14 @@ impl RelayAuthStore {
                  expires_at_ms INTEGER NOT NULL
              );
              CREATE INDEX IF NOT EXISTS relay_sessions_by_device
-                 ON relay_sessions(route_id, device_id);",
+                 ON relay_sessions(route_id, device_id);
+             CREATE TABLE IF NOT EXISTS relay_ip_rate_limits (
+                 bucket TEXT NOT NULL,
+                 client_hash BLOB NOT NULL,
+                 window_started_ms INTEGER NOT NULL,
+                 request_count INTEGER NOT NULL,
+                 PRIMARY KEY(bucket, client_hash)
+             );",
         )?;
         Ok(store)
     }
@@ -293,6 +302,90 @@ impl RelayAuthStore {
         }
         transaction.commit()?;
         Ok(expires_at_unix_ms)
+    }
+
+    pub fn allow_ip_request(
+        &self,
+        ip: IpAddr,
+        bucket: &str,
+        limit: u32,
+        now_ms: u64,
+        window_ms: u64,
+    ) -> Result<bool, RelayAuthError> {
+        if bucket.is_empty() || bucket.len() > 64 || limit == 0 || window_ms == 0 {
+            return Err(RelayAuthError::InvalidRequest);
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(b"pulse-relay-rate-v1");
+        match ip {
+            IpAddr::V4(ip) => {
+                hasher.update([4]);
+                hasher.update(ip.octets());
+            }
+            IpAddr::V6(ip) => {
+                hasher.update([6]);
+                hasher.update(ip.octets());
+            }
+        }
+        let client_hash = hasher.finalize();
+        let now_sql = sqlite_timestamp(now_ms)?;
+        let window_sql = sqlite_timestamp(window_ms)?;
+        let cutoff = sqlite_timestamp(now_ms.saturating_sub(window_ms))?;
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "DELETE FROM relay_ip_rate_limits WHERE window_started_ms < ?1",
+            [cutoff],
+        )?;
+        let stored: Option<(i64, i64)> = transaction
+            .query_row(
+                "SELECT window_started_ms, request_count FROM relay_ip_rate_limits
+                 WHERE bucket = ?1 AND client_hash = ?2",
+                params![bucket, client_hash.as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let allowed = match stored {
+            Some((started_at, requests))
+                if now_sql.saturating_sub(started_at) < window_sql
+                    && requests >= i64::from(limit) =>
+            {
+                false
+            }
+            Some((started_at, requests)) if now_sql.saturating_sub(started_at) < window_sql => {
+                transaction.execute(
+                    "UPDATE relay_ip_rate_limits SET request_count = ?1
+                     WHERE bucket = ?2 AND client_hash = ?3",
+                    params![requests + 1, bucket, client_hash.as_slice()],
+                )?;
+                true
+            }
+            existing => {
+                if existing.is_none() {
+                    let count: i64 = transaction.query_row(
+                        "SELECT COUNT(*) FROM relay_ip_rate_limits",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    if count >= MAX_RATE_LIMIT_KEYS {
+                        transaction.commit()?;
+                        return Ok(false);
+                    }
+                }
+                transaction.execute(
+                    "INSERT INTO relay_ip_rate_limits
+                     (bucket, client_hash, window_started_ms, request_count)
+                     VALUES (?1, ?2, ?3, 1)
+                     ON CONFLICT(bucket, client_hash) DO UPDATE SET
+                         window_started_ms = excluded.window_started_ms,
+                         request_count = 1",
+                    params![bucket, client_hash.as_slice(), now_sql],
+                )?;
+                true
+            }
+        };
+        transaction.commit()?;
+        Ok(allowed)
     }
 
     pub fn revoke(&self, token: &[u8; 32]) -> Result<(), RelayAuthError> {

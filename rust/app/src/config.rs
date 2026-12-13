@@ -1,10 +1,17 @@
-use std::{env, net::SocketAddr, path::PathBuf, str::FromStr};
+use std::{
+    collections::HashSet,
+    env,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    str::FromStr,
+};
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:3000";
 
 pub struct Settings {
     pub bind_addr: SocketAddr,
     pub database_path: PathBuf,
+    pub trusted_proxy_ips: HashSet<IpAddr>,
 }
 
 impl Settings {
@@ -21,10 +28,22 @@ impl Settings {
             Some(path) => PathBuf::from(path),
             None => default_database_path()?,
         };
+        let trusted_proxy_ips = match env::var("PULSE_TRUSTED_PROXY_IPS") {
+            Ok(value) if !value.trim().is_empty() => value
+                .split(',')
+                .map(|part| {
+                    IpAddr::from_str(part.trim())
+                        .map_err(|error| format!("invalid PULSE_TRUSTED_PROXY_IPS entry: {error}"))
+                })
+                .collect::<Result<HashSet<_>, _>>()?,
+            Ok(_) | Err(env::VarError::NotPresent) => HashSet::new(),
+            Err(error) => return Err(format!("invalid PULSE_TRUSTED_PROXY_IPS: {error}")),
+        };
 
         Ok(Self {
             bind_addr,
             database_path,
+            trusted_proxy_ips,
         })
     }
 }

@@ -110,7 +110,7 @@ struct PulseDesktop {
 
 enum RelayTaskOutput {
     Login(Result<(RelaySession, LocalAccount, Option<String>), String>),
-    Renew(Result<RelaySession, String>),
+    Renew(Result<(RelaySession, LocalAccount, Option<String>), String>),
     Logout(Result<(), (RelaySession, String)>),
 }
 
@@ -299,14 +299,17 @@ impl eframe::App for PulseDesktop {
                     }
                 }
                 RelayTaskOutput::Login(Err(error)) => self.relay_error = Some(error),
-                RelayTaskOutput::Renew(Ok(session)) => {
+                RelayTaskOutput::Renew(Ok((session, account, key_status))) => {
                     if self
                         .account
                         .as_ref()
-                        .is_some_and(|account| account.hashed_usid() == session.route_id())
+                        .is_some_and(|current| current.hashed_usid() == account.hashed_usid())
+                        && account.hashed_usid() == session.route_id()
                     {
+                        self.account = Some(account);
                         self.relay_session = Some(session);
                         self.relay_renew_at = Some(Instant::now() + Duration::from_secs(10 * 60));
+                        self.session_status = key_status;
                         self.relay_error = None;
                     } else {
                         self.relay_session = None;
@@ -345,19 +348,18 @@ impl eframe::App for PulseDesktop {
                     let result = RelayClient::new(&relay_url)
                         .map_err(|error| error.to_string())
                         .and_then(|client| {
-                            let mut renewed = session.clone();
-                            match client.renew_session(&mut renewed) {
-                                Ok(()) => Ok(renewed),
-                                Err(renew_error) => LocalAccount::open(&account_usid)
-                                    .map_err(|error| error.to_string())
-                                    .and_then(|account| {
-                                        client.login(&account).map_err(|login_error| {
-                                            format!(
-                                                "renewal failed ({renew_error}); sign-in retry failed ({login_error})"
-                                            )
-                                        })
-                                    }),
+                            let mut account = LocalAccount::open(&account_usid)
+                                .map_err(|error| error.to_string())?;
+                            let mut session = session.clone();
+                            if let Err(renew_error) = client.renew_session(&mut session) {
+                                session = client.login(&account).map_err(|login_error| {
+                                    format!(
+                                        "renewal failed ({renew_error}); sign-in retry failed ({login_error})"
+                                    )
+                                })?;
                             }
+                            let key_status = maintain_account_keys(&client, &session, &mut account);
+                            Ok((session, account, key_status))
                         });
                     let _ = sender.send(RelayTaskOutput::Renew(result));
                 });
@@ -1905,70 +1907,7 @@ impl PulseDesktop {
                             }
                             .map_err(|error| error.to_string())?;
 
-                            let mut maintenance_status = Vec::new();
-                            match account
-                                .signed_prekeys_pending_publication()
-                                .and_then(|pending| {
-                                    account
-                                        .signed_prekeys_rotation_due()
-                                        .map(|due| (pending, due))
-                                }) {
-                                Ok((pending, due)) if pending || due => {
-                                    let rotation_result = if due && !pending {
-                                        account.rotate_signed_prekeys().map(|_| ())
-                                    } else {
-                                        Ok(())
-                                    };
-                                    if let Some(error) = rotation_result
-                                        .map_err(|error| error.to_string())
-                                        .and_then(|()| {
-                                            client
-                                                .publish_bundle(&session, account.public_bundle())
-                                                .map_err(|error| error.to_string())
-                                        })
-                                        .and_then(|()| {
-                                            account
-                                                .mark_signed_prekeys_published()
-                                                .map_err(|error| error.to_string())
-                                        })
-                                        .err()
-                                    {
-                                        maintenance_status.push(format!(
-                                            "Signed pre-key refresh will retry: {error}"
-                                        ));
-                                    }
-                                }
-                                Ok(_) => {}
-                                Err(error) => maintenance_status.push(format!(
-                                    "Could not check signed pre-key refresh: {error}"
-                                )),
-                            }
-
-                            match account.prepare_one_time_prekey_refill(100) {
-                                Ok(prekeys) if !prekeys.is_empty() => {
-                                    let published_ids =
-                                        prekeys.iter().map(|key| key.id).collect::<Vec<_>>();
-                                    let refill_result = client
-                                        .publish_one_time_prekeys(&session, &prekeys)
-                                        .map_err(|error| error.to_string())
-                                        .and_then(|()| {
-                                            account
-                                                .mark_one_time_prekeys_published(&published_ids)
-                                                .map_err(|error| error.to_string())
-                                        });
-                                    if let Err(error) = refill_result {
-                                        maintenance_status.push(format!(
-                                            "One-time pre-key refill will retry: {error}"
-                                        ));
-                                    }
-                                }
-                                Ok(_) => {}
-                                Err(error) => maintenance_status
-                                    .push(format!("Could not check one-time pre-keys: {error}")),
-                            }
-
-                            let key_status = (!maintenance_status.is_empty())
-                                .then(|| maintenance_status.join("\n"));
+                            let key_status = maintain_account_keys(&client, &session, &mut account);
                             Ok((session, account, key_status))
                         });
                     let _ = sender.send(RelayTaskOutput::Login(result));
@@ -1983,7 +1922,7 @@ impl PulseDesktop {
             ui.add_space(16.0);
             ui.separator();
             ui.heading("Signed pre-keys");
-            ui.label("Rotate your signed EC and post-quantum Kyber keys and publish the new bundle to the authenticated relay. Retired private keys stay in the encrypted vault for messages already in flight.");
+            ui.label("Signed EC and Kyber keys refresh after seven days, with maintenance every ten minutes while signed in. You can also rotate now. Older private keys remain encrypted so clients with cached bundles can still start sessions.");
             if has_matching_session {
                 let rotating = self.relay_rotation_task.is_some();
                 if ui
@@ -2023,6 +1962,68 @@ impl PulseDesktop {
             }
         }
     }
+}
+
+fn maintain_account_keys(
+    client: &RelayClient,
+    session: &RelaySession,
+    account: &mut LocalAccount,
+) -> Option<String> {
+    let mut status = Vec::new();
+    match account
+        .signed_prekeys_pending_publication()
+        .and_then(|pending| {
+            account
+                .signed_prekeys_rotation_due()
+                .map(|due| (pending, due))
+        }) {
+        Ok((pending, due)) if pending || due => {
+            let rotation = if due && !pending {
+                account.rotate_signed_prekeys().map(|_| ())
+            } else {
+                Ok(())
+            };
+            if let Some(error) = rotation
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    client
+                        .publish_bundle(session, account.public_bundle())
+                        .map_err(|error| error.to_string())
+                })
+                .and_then(|()| {
+                    account
+                        .mark_signed_prekeys_published()
+                        .map_err(|error| error.to_string())
+                })
+                .err()
+            {
+                status.push(format!("Signed pre-key refresh will retry: {error}"));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => status.push(format!("Could not check signed pre-key refresh: {error}")),
+    }
+
+    match account.prepare_one_time_prekey_refill(100) {
+        Ok(prekeys) if !prekeys.is_empty() => {
+            let published_ids = prekeys.iter().map(|key| key.id).collect::<Vec<_>>();
+            let result = client
+                .publish_one_time_prekeys(session, &prekeys)
+                .map_err(|error| error.to_string())
+                .and_then(|()| {
+                    account
+                        .mark_one_time_prekeys_published(&published_ids)
+                        .map_err(|error| error.to_string())
+                });
+            if let Err(error) = result {
+                status.push(format!("One-time pre-key refill will retry: {error}"));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => status.push(format!("Could not check one-time pre-keys: {error}")),
+    }
+
+    (!status.is_empty()).then(|| status.join("\n"))
 }
 
 fn rotate_and_publish_prekeys(

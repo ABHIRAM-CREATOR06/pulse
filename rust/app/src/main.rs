@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     println!("Pulse listening on http://{local_addr}");
     axum::serve(
         listener,
-        http::router(relay_auth, mailbox)
+        http::router_with_trusted_proxies(relay_auth, mailbox, settings.trusted_proxy_ips)
             .into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())

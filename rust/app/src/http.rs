@@ -1,8 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -30,14 +29,22 @@ const MAX_DEVICE_ID: u32 = 127;
 struct AppState {
     auth: RelayAuthStore,
     mailbox: MailboxStore,
-    rate_limiter: IpRateLimiter,
+    trusted_proxy_ips: HashSet<IpAddr>,
 }
 
 pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
+    router_with_trusted_proxies(auth, mailbox, HashSet::new())
+}
+
+pub fn router_with_trusted_proxies(
+    auth: RelayAuthStore,
+    mailbox: MailboxStore,
+    trusted_proxy_ips: HashSet<IpAddr>,
+) -> Router {
     let state = AppState {
         auth,
         mailbox,
-        rate_limiter: IpRateLimiter::default(),
+        trusted_proxy_ips,
     };
     Router::new()
         .route("/healthz", get(health))
@@ -65,46 +72,7 @@ pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
         .with_state(state)
 }
 
-const RATE_WINDOW: Duration = Duration::from_secs(60);
-const MAX_RATE_LIMIT_KEYS: usize = 16_384;
-
-#[derive(Clone, Default)]
-struct IpRateLimiter {
-    windows: Arc<Mutex<HashMap<(IpAddr, &'static str), RateWindow>>>,
-}
-
-struct RateWindow {
-    started_at: Instant,
-    requests: u32,
-}
-
-impl IpRateLimiter {
-    fn allow(&self, ip: IpAddr, bucket: &'static str, limit: u32, now: Instant) -> bool {
-        let Ok(mut windows) = self.windows.lock() else {
-            return false;
-        };
-        let key = (ip, bucket);
-        if !windows.contains_key(&key) && windows.len() >= MAX_RATE_LIMIT_KEYS {
-            windows.retain(|_, window| now.duration_since(window.started_at) < RATE_WINDOW);
-            if windows.len() >= MAX_RATE_LIMIT_KEYS {
-                return false;
-            }
-        }
-        let window = windows.entry(key).or_insert(RateWindow {
-            started_at: now,
-            requests: 0,
-        });
-        if now.duration_since(window.started_at) >= RATE_WINDOW {
-            window.started_at = now;
-            window.requests = 0;
-        }
-        if window.requests >= limit {
-            return false;
-        }
-        window.requests += 1;
-        true
-    }
-}
+const RATE_WINDOW_MS: u64 = 60_000;
 
 fn rate_limit_policy(method: &axum::http::Method, path: &str) -> Option<(&'static str, u32)> {
     use axum::http::Method;
@@ -141,11 +109,26 @@ async fn enforce_ip_rate_limit(
     let Some((bucket, limit)) = rate_limit_policy(request.method(), request.uri().path()) else {
         return next.run(request).await;
     };
-    let ip = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| peer.0.ip());
-    if !state.rate_limiter.allow(ip, bucket, limit, Instant::now()) {
+    let ip = rate_limit_ip(&request, &state.trusted_proxy_ips);
+    let now = match now_ms() {
+        Ok(now) => now,
+        Err(error) => return error.into_response(),
+    };
+    let allowed = match state
+        .auth
+        .allow_ip_request(ip, bucket, limit, now, RATE_WINDOW_MS)
+    {
+        Ok(allowed) => allowed,
+        Err(_) => {
+            let mut response = StatusCode::SERVICE_UNAVAILABLE.into_response();
+            response.headers_mut().insert(
+                header::RETRY_AFTER,
+                axum::http::HeaderValue::from_static("60"),
+            );
+            return response;
+        }
+    };
+    if !allowed {
         let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
         response.headers_mut().insert(
             header::RETRY_AFTER,
@@ -154,6 +137,23 @@ async fn enforce_ip_rate_limit(
         return response;
     }
     next.run(request).await
+}
+
+fn rate_limit_ip(request: &Request, trusted_proxy_ips: &HashSet<IpAddr>) -> IpAddr {
+    let peer_ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| peer.0.ip());
+    if !trusted_proxy_ips.contains(&peer_ip) {
+        return peer_ip;
+    }
+    request
+        .headers()
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.contains(','))
+        .and_then(|value| value.trim().parse::<IpAddr>().ok())
+        .unwrap_or(peer_ip)
 }
 
 #[derive(Serialize)]
@@ -523,20 +523,97 @@ mod tests {
 
     #[test]
     fn ip_rate_limiter_isolates_buckets_and_resets_after_one_minute() {
-        let limiter = IpRateLimiter::default();
-        let start = Instant::now();
+        let directory = tempfile::tempdir().expect("temporary rate-limit database");
+        let database = directory.path().join("relay.sqlite3");
+        let store = RelayAuthStore::open(&database).expect("open rate-limit store");
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        assert!(limiter.allow(ip, "challenge", 2, start));
-        assert!(limiter.allow(ip, "challenge", 2, start));
-        assert!(!limiter.allow(ip, "challenge", 2, start));
-        assert!(limiter.allow(ip, "registration", 2, start));
-        assert!(limiter.allow(
-            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
-            "challenge",
-            2,
-            start
-        ));
-        assert!(limiter.allow(ip, "challenge", 2, start + RATE_WINDOW));
+        assert!(
+            store
+                .allow_ip_request(ip, "challenge", 2, 1_000, RATE_WINDOW_MS)
+                .unwrap()
+        );
+        let shared_store = RelayAuthStore::open(&database).expect("open shared rate-limit store");
+        assert!(
+            shared_store
+                .allow_ip_request(ip, "challenge", 2, 1_001, RATE_WINDOW_MS)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .allow_ip_request(ip, "challenge", 2, 1_002, RATE_WINDOW_MS)
+                .unwrap()
+        );
+        assert!(
+            store
+                .allow_ip_request(ip, "registration", 2, 1_002, RATE_WINDOW_MS)
+                .unwrap()
+        );
+        assert!(
+            store
+                .allow_ip_request(
+                    IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+                    "challenge",
+                    2,
+                    1_002,
+                    RATE_WINDOW_MS
+                )
+                .unwrap()
+        );
+        drop(shared_store);
+        drop(store);
+
+        let store = RelayAuthStore::open(&database).expect("reopen rate-limit store");
+        assert!(
+            !store
+                .allow_ip_request(ip, "challenge", 2, 1_003, RATE_WINDOW_MS)
+                .unwrap()
+        );
+        assert!(
+            store
+                .allow_ip_request(ip, "challenge", 2, 61_000, RATE_WINDOW_MS)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn forwarded_ip_is_used_only_for_configured_single_hop_proxies() {
+        let proxy_ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let client_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 7));
+        let spoofed_ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+        let trusted = HashSet::from([proxy_ip]);
+
+        let mut trusted_request = Request::builder()
+            .header("x-forwarded-for", client_ip.to_string())
+            .body(axum::body::Body::empty())
+            .unwrap();
+        trusted_request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(proxy_ip, 3000)));
+        assert_eq!(rate_limit_ip(&trusted_request, &trusted), client_ip);
+
+        let mut untrusted_request = Request::builder()
+            .header("x-forwarded-for", spoofed_ip.to_string())
+            .body(axum::body::Body::empty())
+            .unwrap();
+        untrusted_request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8)),
+                3000,
+            )));
+        assert_eq!(
+            rate_limit_ip(&untrusted_request, &trusted),
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8))
+        );
+
+        let mut chained_request = Request::builder()
+            .header("x-forwarded-for", format!("{client_ip}, {spoofed_ip}"))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        chained_request
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(proxy_ip, 3000)));
+        assert_eq!(rate_limit_ip(&chained_request, &trusted), proxy_ip);
     }
 
     #[tokio::test]
