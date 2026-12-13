@@ -1837,7 +1837,8 @@ impl PulseDesktop {
                             }
                             .map_err(|error| error.to_string())?;
 
-                            let key_status = match account
+                            let mut maintenance_status = Vec::new();
+                            match account
                                 .signed_prekeys_pending_publication()
                                 .and_then(|pending| {
                                     account
@@ -1850,7 +1851,7 @@ impl PulseDesktop {
                                     } else {
                                         Ok(())
                                     };
-                                    rotation_result
+                                    if let Some(error) = rotation_result
                                         .map_err(|error| error.to_string())
                                         .and_then(|()| {
                                             client
@@ -1863,15 +1864,43 @@ impl PulseDesktop {
                                                 .map_err(|error| error.to_string())
                                         })
                                         .err()
-                                        .map(|error| {
-                                            format!("Signed pre-key refresh will retry: {error}")
-                                        })
+                                    {
+                                        maintenance_status.push(format!(
+                                            "Signed pre-key refresh will retry: {error}"
+                                        ));
+                                    }
                                 }
-                                Ok(_) => None,
-                                Err(error) => {
-                                    Some(format!("Could not check signed pre-key refresh: {error}"))
+                                Ok(_) => {}
+                                Err(error) => maintenance_status.push(format!(
+                                    "Could not check signed pre-key refresh: {error}"
+                                )),
+                            }
+
+                            match account.prepare_one_time_prekey_refill(100) {
+                                Ok(prekeys) if !prekeys.is_empty() => {
+                                    let published_ids =
+                                        prekeys.iter().map(|key| key.id).collect::<Vec<_>>();
+                                    let refill_result = client
+                                        .publish_one_time_prekeys(&session, &prekeys)
+                                        .map_err(|error| error.to_string())
+                                        .and_then(|()| {
+                                            account
+                                                .mark_one_time_prekeys_published(&published_ids)
+                                                .map_err(|error| error.to_string())
+                                        });
+                                    if let Err(error) = refill_result {
+                                        maintenance_status.push(format!(
+                                            "One-time pre-key refill will retry: {error}"
+                                        ));
+                                    }
                                 }
-                            };
+                                Ok(_) => {}
+                                Err(error) => maintenance_status
+                                    .push(format!("Could not check one-time pre-keys: {error}")),
+                            }
+
+                            let key_status = (!maintenance_status.is_empty())
+                                .then(|| maintenance_status.join("\n"));
                             Ok((session, account, key_status))
                         });
                     let _ = sender.send(RelayTaskOutput::Login(result));
