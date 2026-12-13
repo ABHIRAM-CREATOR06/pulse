@@ -200,9 +200,6 @@ impl Default for PulseDesktop {
 
 impl eframe::App for PulseDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Make the app chrome occupy the viewport so the workspace doesn't
-        // collapse to its content height on large desktop windows.
-        ui.set_min_size(ui.available_size());
         let completed_lookup = match self.lookup.as_ref().map(mpsc::Receiver::try_recv) {
             Some(Ok(result)) => Some(result),
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
@@ -441,96 +438,123 @@ impl eframe::App for PulseDesktop {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
-            ui.horizontal(|ui| {
-                ui.heading("Pulse");
-                ui.small("BY HALONYX");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    egui::Frame::new()
-                        .fill(pulse_theme::LIME)
-                        .corner_radius(egui::CornerRadius::same(4))
-                        .inner_margin(egui::Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new("EXPERIMENTAL")
-                                    .color(pulse_theme::INK)
-                                    .small(),
-                            );
-                        });
-                    if self.account.is_some() {
-                        ui.label("Local account ready");
-                    } else {
-                        ui.label("Set up a local account");
-                    }
-                });
-            });
-            ui.separator();
-
-            let mut selected_page = self.page;
-            ui.horizontal(|ui| {
-                let navigation_width = (ui.available_width() * 0.22).clamp(180.0, 248.0);
-                let navigation_size = egui::vec2(navigation_width, ui.available_height());
-                ui.allocate_ui_with_layout(
-                    navigation_size,
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
+        // App::ui receives a root Ui whose children otherwise keep their
+        // natural content size. Allocate the viewport explicitly so the
+        // workspace shell fills both the width and height of the window.
+        let viewport_size = ui.available_size();
+        ui.allocate_ui_with_layout(
+            viewport_size,
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_min_size(viewport_size);
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+                ui.horizontal(|ui| {
+                    ui.heading("Pulse");
+                    ui.small("BY HALONYX");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         egui::Frame::new()
-                            .fill(pulse_theme::INK_RAISED)
-                            .corner_radius(egui::CornerRadius::same(8))
-                            .inner_margin(egui::Margin::same(12))
+                            .fill(pulse_theme::LIME)
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(8, 3))
                             .show(ui, |ui| {
-                                ui.weak("WORKSPACE");
-                                ui.selectable_value(&mut selected_page, Page::Chats, "Chats");
-                                ui.selectable_value(&mut selected_page, Page::Contacts, "Contacts");
-                                ui.selectable_value(
-                                    &mut selected_page,
-                                    Page::Account,
-                                    "Local account",
+                                ui.label(
+                                    egui::RichText::new("EXPERIMENTAL")
+                                        .color(pulse_theme::INK)
+                                        .small(),
                                 );
-                                ui.add_space(12.0);
-                                ui.weak("TOOLS");
-                                ui.selectable_value(
-                                    &mut selected_page,
-                                    Page::DataProtection,
-                                    "Data protection",
-                                );
-                                ui.selectable_value(
-                                    &mut selected_page,
-                                    Page::IdentityDiscovery,
-                                    "AT Protocol lookup",
-                                );
-                                ui.add_space(12.0);
-                                ui.weak("PREFERENCES");
-                                ui.selectable_value(&mut selected_page, Page::Settings, "Settings");
                             });
-                    },
-                );
-                ui.separator();
-                let content_fill = if self.dark_theme {
-                    pulse_theme::INK_RAISED
-                } else {
-                    pulse_theme::WHITE
-                };
-                egui::Frame::new()
-                    .fill(content_fill)
-                    .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(20))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| match selected_page {
-                                Page::Chats => self.show_chats(ui),
-                                Page::DataProtection => self.show_data_protection(ui),
-                                Page::IdentityDiscovery => self.show_identity_discovery(ui),
-                                Page::Account => self.show_account(ui),
-                                Page::Contacts => self.show_contacts(ui),
-                                Page::Settings => self.show_settings(ui),
-                            });
+                        if self.account.is_some() {
+                            ui.label("Local account ready");
+                        } else {
+                            ui.label("Set up a local account");
+                        }
                     });
-            });
-            self.page = selected_page;
-        });
+                });
+                ui.separator();
+
+                let mut selected_page = self.page;
+                ui.horizontal(|ui| {
+                    let navigation_width = (ui.available_width() * 0.22).clamp(180.0, 248.0);
+                    let navigation_size = egui::vec2(navigation_width, ui.available_height());
+                    ui.allocate_ui_with_layout(
+                        navigation_size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::Frame::new()
+                                .fill(pulse_theme::INK_RAISED)
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.weak("WORKSPACE");
+                                    ui.selectable_value(&mut selected_page, Page::Chats, "Chats");
+                                    ui.selectable_value(
+                                        &mut selected_page,
+                                        Page::Contacts,
+                                        "Contacts",
+                                    );
+                                    ui.selectable_value(
+                                        &mut selected_page,
+                                        Page::Account,
+                                        "Local account",
+                                    );
+                                    ui.add_space(12.0);
+                                    ui.weak("TOOLS");
+                                    ui.selectable_value(
+                                        &mut selected_page,
+                                        Page::DataProtection,
+                                        "Data protection",
+                                    );
+                                    ui.selectable_value(
+                                        &mut selected_page,
+                                        Page::IdentityDiscovery,
+                                        "AT Protocol lookup",
+                                    );
+                                    ui.add_space(12.0);
+                                    ui.weak("PREFERENCES");
+                                    ui.selectable_value(
+                                        &mut selected_page,
+                                        Page::Settings,
+                                        "Settings",
+                                    );
+                                });
+                        },
+                    );
+                    ui.separator();
+                    let content_fill = if self.dark_theme {
+                        pulse_theme::INK_RAISED
+                    } else {
+                        pulse_theme::WHITE
+                    };
+                    let content_size = ui.available_size();
+                    ui.allocate_ui_with_layout(
+                        content_size,
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::Frame::new()
+                                .fill(content_fill)
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(20))
+                                .show(ui, |ui| {
+                                    ui.set_min_size(ui.available_size());
+                                    egui::ScrollArea::vertical()
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| match selected_page {
+                                            Page::Chats => self.show_chats(ui),
+                                            Page::DataProtection => self.show_data_protection(ui),
+                                            Page::IdentityDiscovery => {
+                                                self.show_identity_discovery(ui)
+                                            }
+                                            Page::Account => self.show_account(ui),
+                                            Page::Contacts => self.show_contacts(ui),
+                                            Page::Settings => self.show_settings(ui),
+                                        });
+                                });
+                        },
+                    );
+                });
+                self.page = selected_page;
+            },
+        );
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -908,60 +932,64 @@ impl PulseDesktop {
         ui.weak("End-to-end encrypted conversations with contacts you have verified.");
         ui.add_space(12.0);
         let Some(account) = self.account.as_ref() else {
-            workspace_empty_state(
+            centered_empty_state(
                 ui,
                 "Set up your private workspace",
                 "Your identity and encrypted history stay on this device. Create a local account to add verified contacts and start messaging.",
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(primary_action("Create or open account")).clicked() {
+                            self.page = Page::Account;
+                        }
+                        if ui.button("Explore data protection").clicked() {
+                            self.page = Page::DataProtection;
+                        }
+                        if ui.button("Settings").clicked() {
+                            self.page = Page::Settings;
+                        }
+                    });
+                },
             );
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Create or open account").clicked() {
-                    self.page = Page::Account;
-                }
-                if ui.button("Explore data protection").clicked() {
-                    self.page = Page::DataProtection;
-                }
-                if ui.button("Settings").clicked() {
-                    self.page = Page::Settings;
-                }
-            });
             return;
         };
         if self.contacts.is_empty() {
-            workspace_empty_state(
+            centered_empty_state(
                 ui,
                 "Your conversations start here",
                 "Add someone with their Pulse ID or exchange a public key bundle. Compare safety numbers out of band before marking a contact as verified.",
+                |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(primary_action("Add a verified contact")).clicked() {
+                            self.page = Page::Contacts;
+                        }
+                        if ui.button("Connect to relay").clicked() {
+                            self.page = Page::Settings;
+                        }
+                        if ui.button("Review privacy tools").clicked() {
+                            self.page = Page::DataProtection;
+                        }
+                    });
+                    ui.add_space(16.0);
+                    ui.heading("What you can do");
+                    ui.horizontal_wrapped(|ui| {
+                        feature_card(
+                            ui,
+                            "Verify",
+                            "Compare safety numbers before trusting a contact.",
+                        );
+                        feature_card(
+                            ui,
+                            "Message",
+                            "Encrypt locally and deliver through your relay.",
+                        );
+                        feature_card(
+                            ui,
+                            "Protect",
+                            "Scan drafts for sensitive data before sending.",
+                        );
+                    });
+                },
             );
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Add a verified contact").clicked() {
-                    self.page = Page::Contacts;
-                }
-                if ui.button("Connect to relay").clicked() {
-                    self.page = Page::Settings;
-                }
-                if ui.button("Review privacy tools").clicked() {
-                    self.page = Page::DataProtection;
-                }
-            });
-            ui.add_space(18.0);
-            ui.heading("What you can do");
-            ui.horizontal_wrapped(|ui| {
-                feature_card(
-                    ui,
-                    "Verify",
-                    "Compare safety numbers before trusting a contact.",
-                );
-                feature_card(
-                    ui,
-                    "Message",
-                    "Encrypt locally and deliver through your relay.",
-                );
-                feature_card(
-                    ui,
-                    "Protect",
-                    "Scan drafts for sensitive data before sending.",
-                );
-            });
             return;
         }
         let usable_contact_routes: Vec<_> = self
@@ -971,14 +999,16 @@ impl PulseDesktop {
             .map(|contact| contact.hashed_usid.clone())
             .collect();
         if usable_contact_routes.is_empty() {
-            workspace_empty_state(
+            centered_empty_state(
                 ui,
                 "Restore contact access",
                 "Your saved contacts need their private Pulse ID entered again on this device before you can open a conversation.",
+                |ui| {
+                    if ui.button("Open contacts").clicked() {
+                        self.page = Page::Contacts;
+                    }
+                },
             );
-            if ui.button("Open contacts").clicked() {
-                self.page = Page::Contacts;
-            }
             return;
         }
 
@@ -1908,6 +1938,32 @@ fn workspace_empty_state(ui: &mut egui::Ui, title: &str, description: &str) {
             ui.label(description);
         });
     ui.add_space(14.0);
+}
+
+fn centered_empty_state(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    let available = ui.available_size();
+    ui.allocate_ui_with_layout(
+        available,
+        egui::Layout::top_down(egui::Align::Center),
+        |ui| {
+            ui.set_min_size(available);
+            ui.add_space(((available.y - 480.0) * 0.38).max(20.0));
+            ui.set_max_width(760.0_f32.min(available.x));
+            workspace_empty_state(ui, title, description);
+            content(ui);
+        },
+    );
+}
+
+fn primary_action(label: &str) -> egui::Button<'_> {
+    egui::Button::new(egui::RichText::new(label).color(pulse_theme::INK).strong())
+        .fill(pulse_theme::LIME)
+        .corner_radius(egui::CornerRadius::same(6))
 }
 
 fn feature_card(ui: &mut egui::Ui, title: &str, description: &str) {
