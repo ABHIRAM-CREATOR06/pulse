@@ -113,6 +113,8 @@ fn rate_limit_policy(method: &axum::http::Method, path: &str) -> Option<(&'stati
             "/v1/auth/register" => Some(("register", 10)),
             "/v1/auth/session" => Some(("session", 30)),
             "/v1/messages" => Some(("message-send", 120)),
+            "/v1/keys/self" => Some(("signed-key-publish", 30)),
+            "/v1/keys/self/prekeys" => Some(("prekey-publish", 30)),
             path if path.starts_with("/v1/keys/") && path.ends_with("/claim") => {
                 Some(("prekey-claim", 120))
             }
@@ -120,6 +122,10 @@ fn rate_limit_policy(method: &axum::http::Method, path: &str) -> Option<(&'stati
         }
     } else if method == Method::GET && path == "/v1/messages" {
         Some(("message-receive", 120))
+    } else if method == Method::DELETE && path == "/v1/auth/session" {
+        Some(("session-revoke", 30))
+    } else if method == Method::DELETE && path.starts_with("/v1/messages/") {
+        Some(("message-ack", 120))
     } else {
         None
     }

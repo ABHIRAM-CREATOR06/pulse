@@ -66,7 +66,7 @@ Each recipient device is limited to 100 pending messages and 16 MiB of queued en
 
 ### Prototype request rate limits
 
-The HTTP router applies fixed one-minute quotas per TCP peer IP: 30 challenge issues, 10 device registrations, 30 session creations, 120 message sends, 120 inbox reads, and 120 one-time pre-key claims. Rejected requests return `429 Too Many Requests` with `Retry-After: 60`. The in-memory counter map is capped and expires stale windows; a server restart resets quotas and multiple relay instances do not share counters. The relay uses the socket peer address and does not trust `X-Forwarded-For`. Behind a reverse proxy, all clients therefore share the proxy's quota; configure real-client limits at a trusted edge before remote exposure.
+The HTTP router applies fixed one-minute quotas per TCP peer IP: 30 challenge issues, 10 device registrations, 30 session creations and revocations, 30 signed-bundle publications, 30 one-time pre-key publications, 120 message sends, 120 inbox reads, 120 message acknowledgements, and 120 one-time pre-key claims. Rejected requests return `429 Too Many Requests` with `Retry-After: 60`. The in-memory counter map is capped and expires stale windows; a server restart resets quotas and multiple relay instances do not share counters. The relay uses the socket peer address and does not trust `X-Forwarded-For`. Behind a reverse proxy, all clients therefore share the proxy's quota; configure real-client limits at a trusted edge before remote exposure.
 
 ## Inner payload
 
