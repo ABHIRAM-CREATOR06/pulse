@@ -18,6 +18,7 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 ## Available in this build
 
 - Native desktop shell built with eframe and egui.
+- Branded dark appearance by default with a saved light/dark preference, contrast-aware status badge, compact navigation rail, and scrollable page surface.
 - Local encrypted account creation and restore, plus an encrypted verified-contact list. Contact trust requires the user to confirm the complete safety number through a separate trusted channel.
 - Experimental encrypted messaging: sign in to a relay, load pre-keys only after verifying the contact identity, scan text with DLP, then send encrypted envelopes or exchange them manually. Inbox processing decrypts only messages from verified contacts and acknowledges them after the local vault commits. Local history is encrypted in the account vault.
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.

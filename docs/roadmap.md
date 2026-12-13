@@ -9,6 +9,7 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 - [x] Integrated libsignal at a pinned source revision, including post-quantum session support and safety-number fingerprints.
 - [x] Implemented encrypted per-account SQLite vault storage, OS credential-store key handling, and transactional protocol-store updates.
 - [x] Built the native eframe/egui desktop shell with local account setup, verified contacts, encrypted history, DLP inspection, and read-only opt-in handle lookup.
+- [x] Applied the v2 brand tokens to the desktop with a persistent dark/light preference, high-contrast experimental badge, compact navigation rail, and scrollable page content.
 - [x] Implemented relay challenge authentication, device registration, rotating bearer sessions, key publication/discovery, and atomic one-time pre-key claims.
 - [x] Implemented the loopback SQLite mailbox with encrypted-envelope delivery, deduplication, expiry, bounded queues, inbox acknowledgement, and sender/device isolation.
 - [x] Connected desktop relay sign-in, verified-contact session setup, encrypted send/receive, local commit before acknowledgement, unverified-message review/discard, and one-time pre-key replenishment.

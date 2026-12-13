@@ -1,6 +1,8 @@
 use std::{sync::mpsc, thread};
 
 use eframe::egui;
+#[path = "../../../pulse_by_halonyx_brand_kit_v2/pulse_by_halonyx_brand_kit/rust/pulse_theme.rs"]
+mod pulse_theme;
 use pulse_core::account::{LocalAccount, PublicDeviceBundle, VerifiedContact};
 use pulse_core::atproto::resolve_handle;
 use pulse_core::dlp::{Config, CustomRule, Engine, Mode, ScanResult, Severity};
@@ -25,7 +27,11 @@ fn main() -> eframe::Result {
                 if let Some(url) = eframe::get_value(storage, "relay_url") {
                     app.relay_url = url;
                 }
+                if let Some(dark_theme) = eframe::get_value(storage, "dark_theme") {
+                    app.dark_theme = dark_theme;
+                }
             }
+            pulse_theme::apply(&creation_context.egui_ctx, app.dark_theme);
             Ok(Box::new(app))
         }),
     )
@@ -56,6 +62,7 @@ struct PulseDesktop {
     account_task: Option<mpsc::Receiver<Result<LocalAccount, String>>>,
     account_error: Option<String>,
     relay_url: String,
+    dark_theme: bool,
     relay_session: Option<RelaySession>,
     relay_task: Option<mpsc::Receiver<RelayTaskOutput>>,
     relay_error: Option<String>,
@@ -147,6 +154,7 @@ impl Default for PulseDesktop {
             account_task: None,
             account_error,
             relay_url: "http://127.0.0.1:3000".to_owned(),
+            dark_theme: true,
             relay_session: None,
             relay_task: None,
             relay_error: None,
@@ -401,43 +409,92 @@ impl eframe::App for PulseDesktop {
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
             ui.horizontal(|ui| {
                 ui.heading("Pulse");
-                ui.separator();
-                ui.label("Local preview");
-                ui.colored_label(egui::Color32::YELLOW, "Experimental encrypted messaging");
+                ui.small("BY HALONYX");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(pulse_theme::LIME)
+                        .corner_radius(egui::CornerRadius::same(4))
+                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new("EXPERIMENTAL")
+                                    .color(pulse_theme::INK)
+                                    .small(),
+                            );
+                        });
+                    if self.account.is_some() {
+                        ui.label("Local account ready");
+                    } else {
+                        ui.label("Set up a local account");
+                    }
+                });
             });
             ui.separator();
 
             let mut selected_page = self.page;
-            ui.columns(2, |columns| {
-                columns[0].set_width(190.0);
-                columns[0].vertical(|ui| {
-                    ui.add_space(8.0);
-                    ui.selectable_value(&mut selected_page, Page::Chats, "Chats");
-                    ui.selectable_value(
-                        &mut selected_page,
-                        Page::DataProtection,
-                        "Data protection",
-                    );
-                    ui.selectable_value(
-                        &mut selected_page,
-                        Page::IdentityDiscovery,
-                        "AT Protocol lookup",
-                    );
-                    ui.selectable_value(&mut selected_page, Page::Account, "Local account");
-                    ui.selectable_value(&mut selected_page, Page::Contacts, "Contacts");
-                    ui.selectable_value(&mut selected_page, Page::Settings, "Settings");
-                });
-
-                columns[1].vertical(|ui| match selected_page {
-                    Page::Chats => self.show_chats(ui),
-                    Page::DataProtection => self.show_data_protection(ui),
-                    Page::IdentityDiscovery => self.show_identity_discovery(ui),
-                    Page::Account => self.show_account(ui),
-                    Page::Contacts => self.show_contacts(ui),
-                    Page::Settings => self.show_settings(ui),
-                });
+            ui.horizontal(|ui| {
+                let navigation_width = (ui.available_width() * 0.22).clamp(180.0, 248.0);
+                let navigation_size = egui::vec2(navigation_width, ui.available_height());
+                ui.allocate_ui_with_layout(
+                    navigation_size,
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        egui::Frame::new()
+                            .fill(pulse_theme::INK_RAISED)
+                            .corner_radius(egui::CornerRadius::same(8))
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.weak("WORKSPACE");
+                                ui.selectable_value(&mut selected_page, Page::Chats, "Chats");
+                                ui.selectable_value(&mut selected_page, Page::Contacts, "Contacts");
+                                ui.selectable_value(
+                                    &mut selected_page,
+                                    Page::Account,
+                                    "Local account",
+                                );
+                                ui.add_space(12.0);
+                                ui.weak("TOOLS");
+                                ui.selectable_value(
+                                    &mut selected_page,
+                                    Page::DataProtection,
+                                    "Data protection",
+                                );
+                                ui.selectable_value(
+                                    &mut selected_page,
+                                    Page::IdentityDiscovery,
+                                    "AT Protocol lookup",
+                                );
+                                ui.add_space(12.0);
+                                ui.weak("PREFERENCES");
+                                ui.selectable_value(&mut selected_page, Page::Settings, "Settings");
+                            });
+                    },
+                );
+                ui.separator();
+                let content_fill = if self.dark_theme {
+                    pulse_theme::INK_RAISED
+                } else {
+                    pulse_theme::WHITE
+                };
+                egui::Frame::new()
+                    .fill(content_fill)
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(20))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match selected_page {
+                                Page::Chats => self.show_chats(ui),
+                                Page::DataProtection => self.show_data_protection(ui),
+                                Page::IdentityDiscovery => self.show_identity_discovery(ui),
+                                Page::Account => self.show_account(ui),
+                                Page::Contacts => self.show_contacts(ui),
+                                Page::Settings => self.show_settings(ui),
+                            });
+                    });
             });
             self.page = selected_page;
         });
@@ -446,6 +503,7 @@ impl eframe::App for PulseDesktop {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "dlp_config", &self.config);
         eframe::set_value(storage, "relay_url", &self.relay_url);
+        eframe::set_value(storage, "dark_theme", &self.dark_theme);
     }
 }
 
@@ -1544,6 +1602,20 @@ impl PulseDesktop {
 
     fn show_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
+        ui.label("Appearance");
+        let mut theme_changed = false;
+        ui.horizontal(|ui| {
+            theme_changed |= ui
+                .selectable_value(&mut self.dark_theme, true, "Dark")
+                .changed();
+            theme_changed |= ui
+                .selectable_value(&mut self.dark_theme, false, "Light")
+                .changed();
+        });
+        if theme_changed {
+            pulse_theme::apply(ui.ctx(), self.dark_theme);
+        }
+        ui.add_space(8.0);
         ui.label("DLP preferences and custom rules are stored in the desktop app settings. Draft text is not saved.");
         ui.label("The local account vault uses OS credential storage. Relay access signs a challenge with the local identity key; the bearer token stays in memory and is not saved in app settings.");
         ui.add_space(10.0);

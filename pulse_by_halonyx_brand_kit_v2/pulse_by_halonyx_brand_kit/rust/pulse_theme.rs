@@ -1,9 +1,8 @@
 //! Pulse by Halonyx theme tokens for egui.
 //!
-//! Written against the egui 0.29 to 0.31 API and not compiled when generated
-//! (no Rust toolchain was available). Check field names against your egui version.
+//! Applied by the native desktop UI against the workspace's pinned egui version.
 
-use egui::{Color32, Stroke, Visuals};
+use eframe::egui::{Color32, Stroke, Visuals};
 
 pub const INK: Color32 = Color32::from_rgb(0x08, 0x0B, 0x0C);
 pub const INK_RAISED: Color32 = Color32::from_rgb(0x18, 0x21, 0x24);
@@ -23,8 +22,9 @@ pub fn dark_visuals() -> Visuals {
     v.window_fill = INK_RAISED;
     v.extreme_bg_color = INK_RAISED; // text inputs
     v.faint_bg_color = INK_RAISED;
-    v.code_bg_color = INK_RAISED;
+    v.code.bg_color = INK_RAISED;
     v.hyperlink_color = LIME;
+    v.weak_text_color = Some(SOFT_SIGNAL);
     v.selection.bg_fill = LIME;
     v.selection.stroke = Stroke::new(1.0, INK);
 
@@ -53,6 +53,7 @@ pub fn light_visuals() -> Visuals {
     v.extreme_bg_color = WHITE;
     v.faint_bg_color = PAPER;
     v.hyperlink_color = INK; // lime fails contrast on light surfaces
+    v.weak_text_color = Some(SOFT_INK);
     v.selection.bg_fill = LIME;
     v.selection.stroke = Stroke::new(1.0, INK);
 
@@ -72,6 +73,10 @@ pub fn light_visuals() -> Visuals {
     v
 }
 
-pub fn apply(ctx: &egui::Context, dark: bool) {
-    ctx.set_visuals(if dark { dark_visuals() } else { light_visuals() });
+pub fn apply(ctx: &eframe::egui::Context, dark: bool) {
+    ctx.set_visuals(if dark {
+        dark_visuals()
+    } else {
+        light_visuals()
+    });
 }
