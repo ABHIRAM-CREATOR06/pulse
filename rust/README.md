@@ -2,6 +2,8 @@
 
 This workspace contains the Rust Pulse server, shared client core, and native desktop app. The desktop app provides local account setup, encrypted verified contacts and history, relay sign-in, verified-contact pre-key claims, one-time pre-key replenishment, DLP checks, and opt-in read-only AT Protocol handle lookup. It can send ciphertext through the relay mailbox and decrypt/ack messages from verified contacts; unverified rows can be reviewed by routing metadata and explicitly discarded. Manual envelope exchange remains available. Contact trust requires an exact safety-number comparison through a separate trusted channel. The core pins libsignal at commit `b248c7c0fff748b3a105cdd224e9205144996b6c` and has Windows-tested ratchet recovery across vault reopen. The 37-test local Windows suite covers bidirectional encrypted delivery, malformed input and concurrent queue limits, and vault tamper recovery. The server binds to `127.0.0.1:3000` by default. The desktop target uses Rust 1.95 or newer. Building libsignal also requires Protocol Buffers compiler (`protoc`) 36.2 for SPQR's generated protobufs.
 
+For a step-by-step two-person manual messaging demo, see the [desktop prototype walkthrough](../docs/PROTOTYPE.md).
+
 ### Windows build prerequisite
 
 On Windows, run the helper from this directory. It installs pinned `protoc` 36.2 under the ignored `.tools` directory, verifies the official release archive's SHA-256, sets `PROTOC` for the current process, and runs the locked workspace suite:

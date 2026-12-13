@@ -1,6 +1,6 @@
 # Revised Pulse architecture and delivery plan
 
-Status: working plan based on the approved defaults below. The two Phase 1 spikes are decision gates; they have not been run.
+Status: implementation is underway. The libsignal adapter, local vault, loopback relay, and desktop messaging path are implemented and Windows-tested. Cross-platform validation, key lifecycle, operational hardening, and later product features remain open; see [the roadmap](roadmap.md) and [current protocol gates](../rust/PROTOCOL.md).
 
 ## Accepted decisions
 
@@ -42,39 +42,39 @@ Status: working plan based on the approved defaults below. The two Phase 1 spike
 
 `SPEC.md` and `PORT_MAP.md` capture the source behavior and tests. `DEVIATIONS.md` is reserved for implementation differences. This inventory is reference material and must not be read as a commitment to preserve the old crypto protocol.
 
-### Phase 1: decision spikes - in progress
+### Phase 1: decision spikes - partially complete
 
-See `SPIKE_REPORT.md` for current evidence. The libsignal protocol tests did not run because official and vendored `protoc` binaries both fail to start on this Windows environment with system error 623. ATProto was checked read-only and no account-authorized mutations were attempted. The desktop now has a session opt-in read-only handle lookup; it is not key discovery and does not associate a DID with a Pulse account. Close the crypto and publishing gates before production messaging or ATProto record integration.
+See `SPIKE_REPORT.md` for current evidence. The pinned libsignal source compiled on Windows after building a compatible `protoc` locally; upstream protocol tests and Pulse's two-peer adapter harness passed on Windows. Linux and macOS validation is still open. ATProto validation remains read-only; account-authorized record mutation and discovery publishing were not tested. The desktop's opt-in handle resolver is a public DID hint, not trusted key discovery.
 
-### Phase 2: revised product and protocol specification
+### Phase 2: revised product and protocol specification - implemented, with open decisions
 
-Update the normative spec for new-version wire frames, identity and trust flows, persistent store schemas, account reset/recovery, contact discovery modes, group fan-out, migration boundaries and error handling. Record the accepted decisions as numbered ADRs in the Rust project plan. Resolve any spike findings that alter the architecture before coding.
+The product boundary, versioned envelope, identity and trust flow, vault constraints, pairwise group direction, and discovery privacy boundary are documented in `rust/PROTOCOL.md` and the Rust ADRs. Account recovery, deletion, multi-device policy, signed-prekey lifecycle, and migration/recovery details still need decisions before those features are implemented.
 
-### Phase 3: libsignal adapter and local state
+### Phase 3: libsignal adapter and local state - implemented on Windows; cross-platform validation open
 
-Implement the Rust adapter and per-account stores. Gate on all supported platform builds, two-party session setup, bidirectional messages, replay/malformed-input rejection, fingerprint comparison, persistence close/reopen, account isolation, and corrupt-store failure behavior.
+The Rust adapter, encrypted per-account vault, safety-number verification, transactional stores, and a Windows-tested two-party post-quantum session harness are implemented. Complete Linux/macOS keyring and restart checks, broader account isolation/migration/recovery coverage, and cross-platform CI before considering this phase closed.
 
-### Phase 4: versioned relay and client integration
+### Phase 4: versioned relay and client integration - loopback path implemented; hardening open
 
-Implement the new relay message envelope and Rust client integration. The relay stores and forwards ciphertext only. Gate on authenticated sender/recipient routing, offline mailbox behavior, size/rate limits, version negotiation and no plaintext acceptance.
+The authenticated relay, key directory, transactional one-time pre-key claims, bounded SQLite mailbox, and desktop send/receive path are implemented for loopback development. Complete signed EC/Kyber pre-key rotation, IP-level rate limits, deployment hardening, and remaining integrated recovery checks. Keep the relay loopback-only until those gates pass.
 
-### Phase 5: optional ATProto identity and discovery
+### Phase 5: optional ATProto identity and discovery - read-only lookup implemented
 
-Implement handle-to-DID resolution and public custom-record discovery only after explicit user opt-in. Keep private mode independent of ATProto availability. Gate on privacy review, record lifecycle behavior, authentication scopes, key rotation, stale-record handling and documented linkability.
+The desktop can perform opt-in read-only handle lookup. DID-document verification, publishing, key binding, record lifecycle, and public discovery are not implemented. Keep publishing off until authorization, linkability, stale-record behavior, and safe claims are validated; private mode must continue working without ATProto.
 
-### Phase 6: groups
+### Phase 6: groups - not implemented
 
 Implement pairwise fan-out with explicit per-recipient delivery state and bounded work. Define membership changes, partial delivery, replay protection and group history semantics. Revisit sender keys or MLS only through a separate design decision.
 
-### Phase 7: attachments and file transfer
+### Phase 7: attachments and file transfer - not implemented
 
 Specify chunk encryption, integrity, size caps, resume behavior, expiry and relay storage cleanup. Keep metadata exposure documented.
 
-### Phase 8: hardening
+### Phase 8: hardening - in progress
 
 Complete threat review, fuzzing, dependency update policy, backup/restore and account deletion behavior, platform secure-storage integration, operational limits and incident response notes.
 
-### Phase 9: packaging and release readiness
+### Phase 9: packaging and release readiness - pending
 
 Package supported targets, publish reproducible build instructions, user-facing identity verification and recovery guidance, and measured resource usage. Do not claim interoperability with Halonyx.
 

@@ -7,7 +7,7 @@
 
 
 
-> **Development status:** The Rust desktop client supports local accounts, safety-number verified contacts, relay sign-in, one-time pre-key replenishment, and encrypted mailbox send/receive. The Windows workspace suite passes 37 tests, covering two-client encrypted delivery, malformed-message rejection, queue limits, and fail-closed vault recovery. GitHub Actions passed on Windows, macOS, and Ubuntu for the preceding code commit; CI for the latest setup-script commit is running. Signed-prekey and Kyber-prekey rotation and migration/recovery validation remain open. This is an experimental build; do not use it for sensitive communications.
+> **Prototype status (2026-12-13):** The desktop supports local accounts, out-of-band safety-number verified contacts, authenticated relay sessions, one-time pre-key replenishment, and encrypted mailbox send/receive. The Windows locked workspace test suite passes 37 tests, including two-client encrypted delivery and fail-closed vault checks. macOS/Linux validation for the current revision is pending. Signed-prekey and Kyber-prekey rotation, migration/recovery validation, and deployment hardening remain open. This is an experimental build; do not use it for sensitive communications. See the [desktop prototype walkthrough](docs/PROTOTYPE.md) and [roadmap](docs/roadmap.md).
 
 ## What is Pulse?
 
@@ -23,7 +23,7 @@ The protocol core pins [Signal's libsignal](https://github.com/signalapp/libsign
 - Local DLP draft inspection with block, warn, and redact policies, built-in checks, and editable custom regex rules. Drafts stay in memory.
 - Session opt-in, read-only AT Protocol handle resolution. A result is a public DID hint, not a trusted messaging identity; the resolver sees the requested public handle and the client's IP address.
 - Loopback relay with signed single-device registration, one-use XEdDSA challenge authentication, rotating bearer sessions, authenticated key publication/discovery, atomic one-time pre-key claims, and a durable mailbox. Mailboxes retain up to 100 messages/16 MiB per device for seven days; inbox rows are acknowledged after client-side decryption and local commit. `PULSE_RELAY_DB` selects its SQLite store; default data is kept outside the repo.
-- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; and trusted post-quantum sessions. Existing Windows tests cover two-peer ratchet exchange across vault reopen. The new mailbox and desktop network path still need end-to-end tests and Linux/macOS verification.
+- Encrypted per-account SQLite vault backed by OS credential storage; local libsignal safety-number verification; and trusted post-quantum sessions. The Windows suite covers two-peer ratchet exchange across vault reopen and authenticated mailbox delivery. Linux/macOS tests and runtime validation for the current revision are pending.
 
 ## Build and run
 
@@ -64,6 +64,7 @@ The relay accepts loopback `PULSE_BIND_ADDR` values only. To expose it remotely,
 | [`docs/PORT_MAP.md`](docs/PORT_MAP.md) | Halonyx-to-Pulse behavior map |
 | [`docs/REVISED_PLAN.md`](docs/REVISED_PLAN.md) | Implementation phases |
 | [`docs/roadmap.md`](docs/roadmap.md) | Completed work and remaining milestones |
+| [`docs/PROTOTYPE.md`](docs/PROTOTYPE.md) | Build, identity verification, and two-person demo walkthrough |
 | [`docs/SPIKE_REPORT.md`](docs/SPIKE_REPORT.md) | libsignal and AT Protocol validation evidence |
 | [`docs/DEVIATIONS.md`](docs/DEVIATIONS.md) | Recorded differences from the JavaScript reference |
 | [`pulse_by_halonyx_brand_kit_v2`](pulse_by_halonyx_brand_kit_v2/pulse_by_halonyx_brand_kit/README.md) | Brand guide, logos, icons, and palette |
