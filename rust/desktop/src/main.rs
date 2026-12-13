@@ -1,4 +1,8 @@
-use std::{sync::mpsc, thread};
+use std::{
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
 
 use eframe::egui;
 #[path = "../../../pulse_by_halonyx_brand_kit_v2/pulse_by_halonyx_brand_kit/rust/pulse_theme.rs"]
@@ -64,6 +68,7 @@ struct PulseDesktop {
     relay_url: String,
     dark_theme: bool,
     relay_session: Option<RelaySession>,
+    relay_renew_at: Option<Instant>,
     relay_task: Option<mpsc::Receiver<RelayTaskOutput>>,
     relay_error: Option<String>,
     relay_key_task: Option<mpsc::Receiver<Result<(), String>>>,
@@ -105,6 +110,7 @@ struct PulseDesktop {
 
 enum RelayTaskOutput {
     Login(Result<(RelaySession, LocalAccount, Option<String>), String>),
+    Renew(Result<RelaySession, String>),
     Logout(Result<(), (RelaySession, String)>),
 }
 
@@ -157,6 +163,7 @@ impl Default for PulseDesktop {
             relay_url: "http://127.0.0.1:3000".to_owned(),
             dark_theme: true,
             relay_session: None,
+            relay_renew_at: None,
             relay_task: None,
             relay_error: None,
             relay_key_task: None,
@@ -231,6 +238,7 @@ impl eframe::App for PulseDesktop {
                         .is_some_and(|session| session.route_id() != account.hashed_usid())
                     {
                         self.relay_session = None;
+                        self.relay_renew_at = None;
                     }
                     self.chat_history.clear();
                     self.chat_history_route = None;
@@ -280,23 +288,82 @@ impl eframe::App for PulseDesktop {
                     {
                         self.account = Some(account);
                         self.relay_session = Some(session);
+                        self.relay_renew_at = Some(Instant::now() + Duration::from_secs(10 * 60));
                         self.relay_error = None;
                         self.session_status = key_status;
                     } else {
                         self.relay_session = None;
+                        self.relay_renew_at = None;
                         self.relay_error =
                             Some("The local account changed during relay sign-in.".into());
                     }
                 }
                 RelayTaskOutput::Login(Err(error)) => self.relay_error = Some(error),
+                RelayTaskOutput::Renew(Ok(session)) => {
+                    if self
+                        .account
+                        .as_ref()
+                        .is_some_and(|account| account.hashed_usid() == session.route_id())
+                    {
+                        self.relay_session = Some(session);
+                        self.relay_renew_at = Some(Instant::now() + Duration::from_secs(10 * 60));
+                        self.relay_error = None;
+                    } else {
+                        self.relay_session = None;
+                        self.relay_renew_at = None;
+                    }
+                }
+                RelayTaskOutput::Renew(Err(error)) => {
+                    self.relay_renew_at = Some(Instant::now() + Duration::from_secs(30));
+                    self.relay_error = Some(format!("Relay session renewal will retry: {error}"));
+                }
                 RelayTaskOutput::Logout(Ok(())) => {
                     self.relay_session = None;
+                    self.relay_renew_at = None;
                     self.relay_error = None;
                 }
                 RelayTaskOutput::Logout(Err((session, error))) => {
                     self.relay_session = Some(session);
+                    self.relay_renew_at = Some(Instant::now() + Duration::from_secs(10 * 60));
                     self.relay_error = Some(error);
                 }
+            }
+        }
+        if self.relay_task.is_none()
+            && self
+                .relay_renew_at
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            && let (Some(session), Some(account)) =
+                (self.relay_session.clone(), self.account.as_ref())
+        {
+            if account.hashed_usid() == session.route_id() {
+                let account_usid = account.usid().to_owned();
+                let relay_url = self.relay_url.trim().to_owned();
+                let (sender, receiver) = mpsc::channel();
+                self.relay_task = Some(receiver);
+                thread::spawn(move || {
+                    let result = RelayClient::new(&relay_url)
+                        .map_err(|error| error.to_string())
+                        .and_then(|client| {
+                            let mut renewed = session.clone();
+                            match client.renew_session(&mut renewed) {
+                                Ok(()) => Ok(renewed),
+                                Err(renew_error) => LocalAccount::open(&account_usid)
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|account| {
+                                        client.login(&account).map_err(|login_error| {
+                                            format!(
+                                                "renewal failed ({renew_error}); sign-in retry failed ({login_error})"
+                                            )
+                                        })
+                                    }),
+                            }
+                        });
+                    let _ = sender.send(RelayTaskOutput::Renew(result));
+                });
+            } else {
+                self.relay_session = None;
+                self.relay_renew_at = None;
             }
         }
         let completed_key =
@@ -1799,6 +1866,7 @@ impl PulseDesktop {
                         .clicked()
                 {
                     if let Some(session) = self.relay_session.take() {
+                        self.relay_renew_at = None;
                         let relay_url = self.relay_url.trim().to_owned();
                         let (sender, receiver) = mpsc::channel();
                         self.relay_task = Some(receiver);

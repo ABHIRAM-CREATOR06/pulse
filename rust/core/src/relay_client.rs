@@ -268,6 +268,23 @@ impl RelayClient {
         Ok(())
     }
 
+    pub fn renew_session(&self, session: &mut RelaySession) -> Result<(), RelayClientError> {
+        let response = self
+            .client
+            .post(self.endpoint("/v1/auth/session/renew"))
+            .bearer_auth(session.token_hex())
+            .send()?;
+        let response: RenewSessionResponse = read_json(expect_status(response, StatusCode::OK)?)?;
+        let now = now_ms()?;
+        if response.expires_at_unix_ms <= now
+            || response.expires_at_unix_ms.saturating_sub(now) > 15 * 60 * 1000
+        {
+            return Err(RelayClientError::InvalidResponse);
+        }
+        session.expires_at_unix_ms = response.expires_at_unix_ms;
+        Ok(())
+    }
+
     fn issue_challenge(&self, route_id: &str) -> Result<Challenge, RelayClientError> {
         let response = self
             .client
@@ -351,6 +368,12 @@ struct PublishOneTimePreKeysRequest<'a> {
 #[serde(deny_unknown_fields)]
 struct SessionResponse {
     token: String,
+    expires_at_unix_ms: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewSessionResponse {
     expires_at_unix_ms: u64,
 }
 

@@ -8,6 +8,7 @@
 - Windows `rust/scripts/test.ps1`: 39 tests passed, 0 failed.
 - Locked Rust workspace compile check: passed.
 - The desktop has authenticated relay sessions, verified-contact encrypted messaging, encrypted local history, and responsive workspace navigation.
+- Active relay sessions renew in place every ten minutes; expired sessions fall back to identity-signed sign-in.
 - Authenticated sign-in refreshes signed EC/Kyber keys when they are seven days old and refills the local one-time pre-key pool to a target of 100. Publication failures remain retryable.
 - Relay requests have bounded, in-memory per-peer IP quotas. The relay remains loopback-only.
 - Latest implementation commits are pushed to GitHub and Tangled; this document records the outstanding work.

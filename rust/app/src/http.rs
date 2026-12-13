@@ -47,6 +47,7 @@ pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
             "/v1/auth/session",
             post(create_session).delete(delete_session),
         )
+        .route("/v1/auth/session/renew", post(renew_session))
         .route("/v1/keys/{route_id}/{device_id}", get(get_bundle))
         .route("/v1/keys/{route_id}/{device_id}/claim", post(claim_bundle))
         .route("/v1/keys/self", put(publish_bundle))
@@ -112,6 +113,7 @@ fn rate_limit_policy(method: &axum::http::Method, path: &str) -> Option<(&'stati
             "/v1/auth/challenge" => Some(("challenge", 30)),
             "/v1/auth/register" => Some(("register", 10)),
             "/v1/auth/session" => Some(("session", 30)),
+            "/v1/auth/session/renew" => Some(("session-renew", 30)),
             "/v1/messages" => Some(("message-send", 120)),
             "/v1/keys/self" => Some(("signed-key-publish", 30)),
             "/v1/keys/self/prekeys" => Some(("prekey-publish", 30)),
@@ -229,6 +231,11 @@ struct SessionResponse {
     expires_at_unix_ms: u64,
 }
 
+#[derive(Serialize)]
+struct RenewSessionResponse {
+    expires_at_unix_ms: u64,
+}
+
 async fn create_session(
     State(state): State<AppState>,
     Json(request): Json<SessionRequest>,
@@ -255,6 +262,15 @@ async fn delete_session(
     let (token, _) = authenticated(&state.auth, &headers)?;
     state.auth.revoke(&token)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn renew_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<RenewSessionResponse>, ApiError> {
+    let (token, _) = authenticated(&state.auth, &headers)?;
+    let expires_at_unix_ms = state.auth.renew_session(&token, now_ms()?)?;
+    Ok(Json(RenewSessionResponse { expires_at_unix_ms }))
 }
 
 async fn get_bundle(

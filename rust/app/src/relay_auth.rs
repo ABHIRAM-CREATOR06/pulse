@@ -268,6 +268,33 @@ impl RelayAuthStore {
             .ok_or(RelayAuthError::InvalidProof)
     }
 
+    pub fn renew_session(&self, token: &[u8; 32], now_ms: u64) -> Result<u64, RelayAuthError> {
+        let expires_at_unix_ms = now_ms
+            .checked_add(SESSION_TTL_MS)
+            .ok_or(RelayAuthError::Clock)?;
+        let token_hash = Sha256::digest(token);
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        transaction.execute(
+            "DELETE FROM relay_sessions WHERE expires_at_ms <= ?1",
+            [sqlite_timestamp(now_ms)?],
+        )?;
+        let updated = transaction.execute(
+            "UPDATE relay_sessions SET expires_at_ms = ?1
+             WHERE token_hash = ?2 AND expires_at_ms > ?3",
+            params![
+                sqlite_timestamp(expires_at_unix_ms)?,
+                token_hash.as_slice(),
+                sqlite_timestamp(now_ms)?
+            ],
+        )?;
+        if updated != 1 {
+            return Err(RelayAuthError::InvalidProof);
+        }
+        transaction.commit()?;
+        Ok(expires_at_unix_ms)
+    }
+
     pub fn revoke(&self, token: &[u8; 32]) -> Result<(), RelayAuthError> {
         let token_hash = Sha256::digest(token);
         self.connection()?.execute(
