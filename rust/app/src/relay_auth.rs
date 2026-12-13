@@ -694,6 +694,24 @@ mod tests {
                 .route_id,
             route
         );
+        let previous_expiry = first.expires_at_unix_ms;
+        let renew_time = now + 60_000;
+        let renewed_expiry = store
+            .renew_session(&first.token, renew_time)
+            .expect("renew existing bearer session");
+        assert_eq!(renewed_expiry, renew_time + SESSION_TTL_MS);
+        assert!(renewed_expiry > previous_expiry);
+        assert_eq!(
+            store
+                .authorize(&first.token, renew_time)
+                .expect("same token remains valid after renewal")
+                .route_id,
+            route
+        );
+        assert!(matches!(
+            store.renew_session(&first.token, renewed_expiry),
+            Err(RelayAuthError::InvalidProof)
+        ));
 
         let renewed = store
             .issue_challenge(&route, 1, now)

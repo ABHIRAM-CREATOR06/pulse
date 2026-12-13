@@ -405,6 +405,53 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_restart_preserves_unacked_rows_and_partial_acknowledgement() {
+        let directory = tempfile::tempdir().expect("temporary mailbox database");
+        let database = directory.path().join("relay.sqlite3");
+        let sender = "bb".repeat(32);
+        let recipient = "aa".repeat(32);
+        let first = envelope(&"03".repeat(16), "AQI=");
+        let second = envelope(&"04".repeat(16), "AgM=");
+        let mailbox = MailboxStore::open(&database).expect("open mailbox");
+        let first_id = mailbox
+            .enqueue(&sender, 1, &first, 2_000)
+            .expect("enqueue first message");
+        let second_id = mailbox
+            .enqueue(&sender, 1, &second, 2_001)
+            .expect("enqueue second message");
+        drop(mailbox);
+
+        let mailbox = MailboxStore::open(&database).expect("reopen mailbox after restart");
+        let inbox = mailbox
+            .receive(&recipient, 1, 2_002)
+            .expect("recover both pending rows");
+        assert_eq!(inbox.len(), 2);
+        mailbox
+            .acknowledge(&recipient, 1, first_id)
+            .expect("commit first acknowledgement");
+        drop(mailbox);
+
+        let mailbox = MailboxStore::open(&database).expect("reopen after partial acknowledgement");
+        let inbox = mailbox
+            .receive(&recipient, 1, 2_003)
+            .expect("recover remaining pending row");
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].delivery_id, second_id);
+        assert_eq!(inbox[0].envelope, second);
+        assert_eq!(
+            mailbox
+                .enqueue(&sender, 1, &first, 2_004)
+                .expect("retry first submission after restart"),
+            first_id
+        );
+        assert_eq!(
+            mailbox.receive(&recipient, 1, 2_005).unwrap().len(),
+            1,
+            "an acknowledged retry must not redeliver the first row"
+        );
+    }
+
+    #[test]
     fn expired_messages_and_idempotency_receipts_are_purged() {
         let directory = tempfile::tempdir().expect("temporary mailbox database");
         let mailbox =

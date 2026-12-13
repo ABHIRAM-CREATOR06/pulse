@@ -5,20 +5,21 @@
 
 ## Verified recently
 
-- Windows `rust/scripts/test.ps1`: 39 tests passed, 0 failed.
+- Windows `rust/scripts/test.ps1`: 42 tests passed, 0 failed (23 core, 19 app).
 - Locked Rust workspace compile check: passed.
 - The desktop has authenticated relay sessions, verified-contact encrypted messaging, encrypted local history, and responsive workspace navigation.
 - Active relay sessions renew in place every ten minutes; expired sessions fall back to identity-signed sign-in.
 - Authenticated sign-in refreshes signed EC/Kyber keys when they are seven days old and refills the local one-time pre-key pool to a target of 100. Publication failures remain retryable.
 - Relay requests have bounded, in-memory per-peer IP quotas. The relay remains loopback-only.
+- Windows regression checks cover limiter bucket isolation/reset and `429 Retry-After`, session renewal, and mailbox restart with partial acknowledgement.
 - Latest implementation commits are pushed to GitHub and Tangled; this document records the outstanding work.
 
 ## Remaining for a dependable prototype
 
 - [ ] Get a clean hosted CI run for the latest revision on Windows, macOS, and Ubuntu.
 - [ ] Run the desktop, vault, ratchet, and two-client messaging scenarios on macOS and Linux, including OS keyring behavior.
-- [ ] Add and run regression coverage for relay IP quotas. Existing Windows tests do not yet verify the new limiter behavior.
-- [ ] Expand recovery coverage for account isolation, corrupt or partial vaults, migrations, mailbox restart/retry, and recovery after partial inbox acknowledgement.
+- [x] Add and run regression coverage for relay IP quotas and verify session-renewal behavior.
+- [ ] Expand recovery coverage for account isolation, corrupt or partial vault migrations, mailbox retry behavior, invalid-message recovery, and client recovery after partial inbox acknowledgement.
 - [ ] Validate key refresh and one-time pre-key refill failure/retry behavior through end-to-end relay flows.
 - [ ] Review the threat model and persistence behavior across supported operating systems before making security claims.
 

@@ -15,7 +15,8 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 - [x] Implemented the loopback SQLite mailbox with encrypted-envelope delivery, deduplication, expiry, bounded queues, inbox acknowledgement, and sender/device isolation.
 - [x] Connected desktop relay sign-in, verified-contact session setup, encrypted send/receive, local commit before acknowledgement, unverified-message review/discard, and automatic one-time pre-key refill to a 100-key local target on sign-in.
 - [x] Added signed EC/Kyber pre-key rotation, encrypted retention of retired private keys, retryable relay publication, relay rollback/reuse rejection, and seven-day refresh on authenticated sign-in.
-- [x] Added bounded per-peer rate limits for relay challenges, registration, sessions, message send/receive, and one-time pre-key claims.
+- [x] Added bounded per-peer rate limits for authentication, key publication, messaging, acknowledgements, and one-time pre-key claims.
+- [x] Added Windows regression coverage for per-IP quota isolation, fixed-window reset, `429 Retry-After`, bearer session renewal, and mailbox restart after partial acknowledgement.
 - [x] Added Windows `protoc` setup/test automation and a Windows-tested two-client messaging and vault recovery suite.
 - [x] Added `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, GitHub bug/feature issue forms, and a pull request template.
 
@@ -23,7 +24,7 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 
 - [ ] Get a clean CI run for the current `main` revision on Windows, macOS, and Ubuntu. The repository documents successful runs for earlier revisions; re-confirm after changes.
 - [ ] Run the same desktop, vault, ratchet, and two-client mailbox scenarios on macOS and Linux, including each platform's keyring behavior.
-- [ ] Add regression coverage for the new IP quotas, then expand integrated tests for account isolation, partial/corrupt database recovery and migration, mailbox restart/retry behavior, invalid-message recovery, and client recovery after partial acknowledgement.
+- [ ] Expand integrated tests for account isolation, partial/corrupt database recovery and migration, mailbox retry behavior, invalid-message recovery, and client recovery after partial acknowledgement.
 
 ## Pending before any remote relay deployment
 

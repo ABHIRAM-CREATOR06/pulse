@@ -231,7 +231,7 @@ struct SessionResponse {
     expires_at_unix_ms: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 struct RenewSessionResponse {
     expires_at_unix_ms: u64,
 }
@@ -521,6 +521,24 @@ mod tests {
     use rand::{SeedableRng, rngs::StdRng};
     use tower::ServiceExt;
 
+    #[test]
+    fn ip_rate_limiter_isolates_buckets_and_resets_after_one_minute() {
+        let limiter = IpRateLimiter::default();
+        let start = Instant::now();
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert!(limiter.allow(ip, "challenge", 2, start));
+        assert!(limiter.allow(ip, "challenge", 2, start));
+        assert!(!limiter.allow(ip, "challenge", 2, start));
+        assert!(limiter.allow(ip, "registration", 2, start));
+        assert!(limiter.allow(
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)),
+            "challenge",
+            2,
+            start
+        ));
+        assert!(limiter.allow(ip, "challenge", 2, start + RATE_WINDOW));
+    }
+
     #[tokio::test]
     async fn rejects_unknown_ciphertext_message_types() {
         let directory = tempfile::tempdir().expect("temporary relay database");
@@ -547,6 +565,37 @@ mod tests {
             .await
             .expect("reject malformed ciphertext type");
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn http_rate_limit_returns_retry_after_when_challenge_quota_is_exceeded() {
+        let directory = tempfile::tempdir().expect("temporary relay database");
+        let auth =
+            RelayAuthStore::open(directory.path().join("relay.sqlite3")).expect("open relay auth");
+        let mailbox =
+            MailboxStore::open(directory.path().join("relay.sqlite3")).expect("open mailbox");
+        let app = router(auth, mailbox);
+        for _ in 0..30 {
+            let _ = app
+                .clone()
+                .oneshot(json_request(
+                    "POST",
+                    "/v1/auth/challenge",
+                    serde_json::json!({}),
+                ))
+                .await
+                .expect("process request before quota");
+        }
+        let response = app
+            .oneshot(json_request(
+                "POST",
+                "/v1/auth/challenge",
+                serde_json::json!({}),
+            ))
+            .await
+            .expect("reject request above quota");
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "60");
     }
 
     #[tokio::test]
@@ -686,6 +735,23 @@ mod tests {
                 .expect("read bearer token"),
         )
         .expect("parse bearer token");
+        let response = app
+            .clone()
+            .oneshot(bearer_request(
+                "POST",
+                "/v1/auth/session/renew",
+                &session.token,
+            ))
+            .await
+            .expect("renew bearer session");
+        assert_eq!(response.status(), StatusCode::OK);
+        let renewed: RenewSessionResponse = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read renewed session"),
+        )
+        .expect("parse renewed session");
+        assert!(renewed.expires_at_unix_ms > session.expires_at_unix_ms);
 
         let response = app
             .clone()
