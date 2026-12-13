@@ -26,6 +26,8 @@ pub enum KeyDirectoryError {
     InvalidBundle,
     #[error("device identity changed; registration requires explicit verification")]
     IdentityChanged,
+    #[error("signed pre-key identifiers or public keys cannot be rolled back or reused")]
+    PreKeyRollback,
     #[error("a consumed one-time pre-key identifier cannot be reused")]
     ReusedPreKey,
 }
@@ -140,18 +142,41 @@ impl KeyDirectory {
 
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing_identity: Option<Vec<u8>> = transaction
+        let existing_device: Option<(Vec<u8>, u32, Vec<u8>, u32, Vec<u8>)> = transaction
             .query_row(
-                "SELECT identity_key FROM devices WHERE route_id = ?1 AND device_id = ?2",
+                "SELECT identity_key, signed_prekey_id, signed_prekey_public,
+                        kyber_prekey_id, kyber_prekey_public
+                 FROM devices WHERE route_id = ?1 AND device_id = ?2",
                 params![route_id, device_id],
-                |row| row.get(0),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()?;
-        if existing_identity
-            .as_deref()
-            .is_some_and(|existing| existing != bundle.identity_key)
+        if let Some((identity, signed_id, signed_public, kyber_id, kyber_public)) = existing_device
         {
-            return Err(KeyDirectoryError::IdentityChanged);
+            if identity != bundle.identity_key {
+                return Err(KeyDirectoryError::IdentityChanged);
+            }
+            if key_update_is_rollback(
+                bundle.signed_pre_key.id,
+                &bundle.signed_pre_key.public_key,
+                signed_id,
+                &signed_public,
+            ) || key_update_is_rollback(
+                bundle.kyber_pre_key.id,
+                &bundle.kyber_pre_key.public_key,
+                kyber_id,
+                &kyber_public,
+            ) {
+                return Err(KeyDirectoryError::PreKeyRollback);
+            }
         }
 
         transaction.execute(
@@ -476,6 +501,12 @@ fn valid_bytes(bytes: &[u8], min: usize, max: usize) -> bool {
     (min..=max).contains(&bytes.len())
 }
 
+fn key_update_is_rollback(new_id: u32, new_public: &[u8], old_id: u32, old_public: &[u8]) -> bool {
+    new_id < old_id
+        || (new_id == old_id && new_public != old_public)
+        || new_public == old_public && new_id != old_id
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,6 +604,53 @@ mod tests {
         assert!(matches!(
             key_directory.publish_device(&route, 1, &replacement, &[]),
             Err(KeyDirectoryError::IdentityChanged)
+        ));
+    }
+
+    #[test]
+    fn signed_prekeys_cannot_be_rolled_back_or_reused_under_new_ids() {
+        let directory = tempfile::tempdir().expect("temporary key directory");
+        let key_directory = KeyDirectory::open(directory.path().join("keys.sqlite3"))
+            .expect("initialize key directory");
+        let route = route_id();
+        let original = sample_bundle();
+        key_directory
+            .publish_device(&route, 1, &original, &[])
+            .expect("publish original bundle");
+
+        let mut rollback = original.clone();
+        rollback.signed_pre_key.id -= 1;
+        rollback.signed_pre_key.public_key[0] ^= 1;
+        assert!(matches!(
+            key_directory.publish_device(&route, 1, &rollback, &[]),
+            Err(KeyDirectoryError::PreKeyRollback)
+        ));
+
+        let mut same_id_replacement = original.clone();
+        same_id_replacement.kyber_pre_key.public_key[0] ^= 1;
+        assert!(matches!(
+            key_directory.publish_device(&route, 1, &same_id_replacement, &[]),
+            Err(KeyDirectoryError::PreKeyRollback)
+        ));
+
+        let mut reused = original.clone();
+        reused.signed_pre_key.id += 1;
+        assert!(matches!(
+            key_directory.publish_device(&route, 1, &reused, &[]),
+            Err(KeyDirectoryError::PreKeyRollback)
+        ));
+
+        let mut rotated = original.clone();
+        rotated.signed_pre_key.id += 1;
+        rotated.signed_pre_key.public_key[0] ^= 1;
+        rotated.kyber_pre_key.id += 1;
+        rotated.kyber_pre_key.public_key[0] ^= 1;
+        key_directory
+            .publish_device(&route, 1, &rotated, &[])
+            .expect("publish fresh higher-id pre-keys");
+        assert!(matches!(
+            key_directory.publish_device(&route, 1, &original, &[]),
+            Err(KeyDirectoryError::PreKeyRollback)
         ));
     }
 

@@ -68,6 +68,7 @@ struct PulseDesktop {
     relay_error: Option<String>,
     relay_key_task: Option<mpsc::Receiver<Result<(), String>>>,
     relay_refill_task: Option<mpsc::Receiver<Result<usize, String>>>,
+    relay_rotation_task: Option<mpsc::Receiver<Result<(LocalAccount, Result<(), String>), String>>>,
     relay_send_task: Option<mpsc::Receiver<Result<i64, String>>>,
     relay_send_status: Option<String>,
     relay_inbox_task: Option<mpsc::Receiver<Result<InboxOutcome, String>>>,
@@ -160,6 +161,7 @@ impl Default for PulseDesktop {
             relay_error: None,
             relay_key_task: None,
             relay_refill_task: None,
+            relay_rotation_task: None,
             relay_send_task: None,
             relay_send_status: None,
             relay_inbox_task: None,
@@ -198,6 +200,9 @@ impl Default for PulseDesktop {
 
 impl eframe::App for PulseDesktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Make the app chrome occupy the viewport so the workspace doesn't
+        // collapse to its content height on large desktop windows.
+        ui.set_min_size(ui.available_size());
         let completed_lookup = match self.lookup.as_ref().map(mpsc::Receiver::try_recv) {
             Some(Ok(result)) => Some(result),
             Some(Err(mpsc::TryRecvError::Disconnected)) => {
@@ -331,6 +336,33 @@ impl eframe::App for PulseDesktop {
                 Err(error) => format!("Could not replenish relay pre-keys: {error}"),
             });
         }
+        let completed_rotation =
+            self.relay_rotation_task
+                .as_ref()
+                .and_then(|receiver| match receiver.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        Some(Err("Signed pre-key rotation stopped unexpectedly.".into()))
+                    }
+                    Err(mpsc::TryRecvError::Empty) => None,
+                });
+        if let Some(result) = completed_rotation {
+            self.relay_rotation_task = None;
+            match result {
+                Ok((account, Ok(()))) => {
+                    self.account = Some(account);
+                    self.session_status =
+                        Some("Signed EC and Kyber pre-keys rotated and published.".into());
+                }
+                Ok((account, Err(error))) => {
+                    self.account = Some(account);
+                    self.session_status = Some(format!(
+                        "Rotated keys are saved locally and will remain retryable. Relay publish: {error}"
+                    ));
+                }
+                Err(error) => self.session_status = Some(error),
+            }
+        }
         let completed_send =
             self.relay_send_task
                 .as_ref()
@@ -401,6 +433,7 @@ impl eframe::App for PulseDesktop {
             || self.relay_task.is_some()
             || self.relay_key_task.is_some()
             || self.relay_refill_task.is_some()
+            || self.relay_rotation_task.is_some()
             || self.relay_send_task.is_some()
             || self.relay_inbox_task.is_some()
             || self.relay_discard_task.is_some()
@@ -861,25 +894,74 @@ impl PulseDesktop {
     }
 
     fn show_chats(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Chats");
-        ui.label("Messages are encrypted on this device and history is encrypted at rest. Sign in to the relay to exchange ciphertext with verified contacts, or use manual envelope exchange.");
+        ui.horizontal(|ui| {
+            ui.heading("Messages");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let connection = if self.relay_session.is_some() {
+                    "Relay connected"
+                } else {
+                    "Local mode"
+                };
+                ui.weak(connection);
+            });
+        });
+        ui.weak("End-to-end encrypted conversations with contacts you have verified.");
+        ui.add_space(12.0);
         let Some(account) = self.account.as_ref() else {
-            ui.add_space(10.0);
-            ui.colored_label(
-                egui::Color32::YELLOW,
-                "Create or open a local account first.",
+            workspace_empty_state(
+                ui,
+                "Set up your private workspace",
+                "Your identity and encrypted history stay on this device. Create a local account to add verified contacts and start messaging.",
             );
-            if ui.button("Open local account").clicked() {
-                self.page = Page::Account;
-            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Create or open account").clicked() {
+                    self.page = Page::Account;
+                }
+                if ui.button("Explore data protection").clicked() {
+                    self.page = Page::DataProtection;
+                }
+                if ui.button("Settings").clicked() {
+                    self.page = Page::Settings;
+                }
+            });
             return;
         };
         if self.contacts.is_empty() {
-            ui.add_space(10.0);
-            ui.label("Add and verify a contact before opening an encrypted session.");
-            if ui.button("Open contacts").clicked() {
-                self.page = Page::Contacts;
-            }
+            workspace_empty_state(
+                ui,
+                "Your conversations start here",
+                "Add someone with their Pulse ID or exchange a public key bundle. Compare safety numbers out of band before marking a contact as verified.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Add a verified contact").clicked() {
+                    self.page = Page::Contacts;
+                }
+                if ui.button("Connect to relay").clicked() {
+                    self.page = Page::Settings;
+                }
+                if ui.button("Review privacy tools").clicked() {
+                    self.page = Page::DataProtection;
+                }
+            });
+            ui.add_space(18.0);
+            ui.heading("What you can do");
+            ui.horizontal_wrapped(|ui| {
+                feature_card(
+                    ui,
+                    "Verify",
+                    "Compare safety numbers before trusting a contact.",
+                );
+                feature_card(
+                    ui,
+                    "Message",
+                    "Encrypt locally and deliver through your relay.",
+                );
+                feature_card(
+                    ui,
+                    "Protect",
+                    "Scan drafts for sensitive data before sending.",
+                );
+            });
             return;
         }
         let usable_contact_routes: Vec<_> = self
@@ -889,8 +971,10 @@ impl PulseDesktop {
             .map(|contact| contact.hashed_usid.clone())
             .collect();
         if usable_contact_routes.is_empty() {
-            ui.label(
-                "Existing contacts need their private USID re-entered before manual exchange.",
+            workspace_empty_state(
+                ui,
+                "Restore contact access",
+                "Your saved contacts need their private Pulse ID entered again on this device before you can open a conversation.",
             );
             if ui.button("Open contacts").clicked() {
                 self.page = Page::Contacts;
@@ -1722,7 +1806,82 @@ impl PulseDesktop {
         if let Some(error) = &self.relay_error {
             ui.colored_label(egui::Color32::LIGHT_RED, error);
         }
+
+        if self.account.is_some() {
+            ui.add_space(16.0);
+            ui.separator();
+            ui.heading("Signed pre-keys");
+            ui.label("Rotate your signed EC and post-quantum Kyber keys and publish the new bundle to the authenticated relay. Retired private keys stay in the encrypted vault for messages already in flight.");
+            if has_matching_session {
+                let rotating = self.relay_rotation_task.is_some();
+                if ui
+                    .add_enabled(
+                        !rotating,
+                        egui::Button::new(if rotating {
+                            "Rotating and publishing…"
+                        } else {
+                            "Rotate and publish signed pre-keys"
+                        }),
+                    )
+                    .clicked()
+                {
+                    let account_usid = self
+                        .account
+                        .as_ref()
+                        .map(|account| account.usid().to_owned())
+                        .expect("account was checked above");
+                    let relay_url = self.relay_url.trim().to_owned();
+                    let session = self.relay_session.as_ref().cloned();
+                    if let Some(session) = session {
+                        let (sender, receiver) = mpsc::channel();
+                        self.relay_rotation_task = Some(receiver);
+                        self.session_status = None;
+                        thread::spawn(move || {
+                            let result =
+                                rotate_and_publish_prekeys(&relay_url, &account_usid, &session);
+                            let _ = sender.send(result);
+                        });
+                    }
+                }
+            } else {
+                ui.weak("Sign in to this account's relay above to publish a rotation.");
+            }
+            if let Some(status) = &self.session_status {
+                ui.label(status);
+            }
+        }
     }
+}
+
+fn rotate_and_publish_prekeys(
+    relay_url: &str,
+    account_usid: &str,
+    session: &RelaySession,
+) -> Result<(LocalAccount, Result<(), String>), String> {
+    let mut account = LocalAccount::open(account_usid).map_err(|error| error.to_string())?;
+    if !account
+        .signed_prekeys_pending_publication()
+        .map_err(|error| error.to_string())?
+    {
+        account
+            .rotate_signed_prekeys()
+            .map_err(|error| error.to_string())?;
+    }
+    let publish_result = RelayClient::new(relay_url)
+        .map_err(|error| error.to_string())
+        .and_then(|client| {
+            client
+                .publish_bundle(session, account.public_bundle())
+                .map_err(|error| error.to_string())
+        });
+    let publish_result = if publish_result.is_ok() {
+        account
+            .mark_signed_prekeys_published()
+            .map_err(|error| error.to_string())
+    } else {
+        publish_result
+    };
+    Ok((account, publish_result))
 }
 
 fn mode_name(mode: Mode) -> &'static str {
@@ -1731,6 +1890,42 @@ fn mode_name(mode: Mode) -> &'static str {
         Mode::Warn => "Warn",
         Mode::Redact => "Redact",
     }
+}
+
+fn workspace_empty_state(ui: &mut egui::Ui, title: &str, description: &str) {
+    egui::Frame::new()
+        .fill(if ui.visuals().dark_mode {
+            pulse_theme::INK_RAISED
+        } else {
+            pulse_theme::PAPER
+        })
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::same(24))
+        .show(ui, |ui| {
+            ui.set_max_width(ui.available_width());
+            ui.heading(egui::RichText::new(title).size(26.0));
+            ui.add_space(6.0);
+            ui.label(description);
+        });
+    ui.add_space(14.0);
+}
+
+fn feature_card(ui: &mut egui::Ui, title: &str, description: &str) {
+    egui::Frame::new()
+        .fill(if ui.visuals().dark_mode {
+            pulse_theme::INK_RAISED
+        } else {
+            pulse_theme::PAPER
+        })
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_min_width(190.0);
+            ui.set_max_width(260.0);
+            ui.strong(title);
+            ui.add_space(4.0);
+            ui.label(description);
+        });
 }
 
 fn severity_name(severity: Severity) -> &'static str {

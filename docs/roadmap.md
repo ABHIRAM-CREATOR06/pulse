@@ -10,9 +10,11 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 - [x] Implemented encrypted per-account SQLite vault storage, OS credential-store key handling, and transactional protocol-store updates.
 - [x] Built the native eframe/egui desktop shell with local account setup, verified contacts, encrypted history, DLP inspection, and read-only opt-in handle lookup.
 - [x] Applied the v2 brand tokens to the desktop with a persistent dark/light preference, high-contrast experimental badge, compact navigation rail, and scrollable page content.
+- [x] Reworked the chat landing view to fill the desktop workspace, replace clipped guidance with responsive empty states, and provide direct first-run links to account, contact, relay, and privacy features.
 - [x] Implemented relay challenge authentication, device registration, rotating bearer sessions, key publication/discovery, and atomic one-time pre-key claims.
 - [x] Implemented the loopback SQLite mailbox with encrypted-envelope delivery, deduplication, expiry, bounded queues, inbox acknowledgement, and sender/device isolation.
 - [x] Connected desktop relay sign-in, verified-contact session setup, encrypted send/receive, local commit before acknowledgement, unverified-message review/discard, and one-time pre-key replenishment.
+- [x] Added user-triggered signed EC/Kyber pre-key rotation, encrypted retention of retired private keys, retryable relay publication, and relay rollback/reuse rejection.
 - [x] Added Windows `protoc` setup/test automation and a Windows-tested two-client messaging and vault recovery suite.
 - [x] Added `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `SECURITY.md`, GitHub bug/feature issue forms, and a pull request template.
 
@@ -24,7 +26,7 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 
 ## Pending before any remote relay deployment
 
-- [ ] Define signed EC pre-key and signed Kyber pre-key expiry, rotation, replenishment, and last-resort Kyber-key reuse behavior; implement and test the lifecycle.
+- [ ] Define expiry and scheduled rotation, replenishment thresholds, and last-resort Kyber-key reuse behavior. User-triggered rotation, retired-key retention, retryable publication, and relay rollback protection are implemented; expiry and automatic scheduling remain open.
 - [ ] Complete the remaining mailbox and account-abuse gates, including IP-level challenge/message rate limits and deployment limits.
 - [ ] Complete cross-platform persistence and recovery validation, then review the full threat model and operational hardening.
 - [ ] Deploy only behind TLS termination and transport-level rate limiting after the preceding gates pass. The relay intentionally binds to loopback today.

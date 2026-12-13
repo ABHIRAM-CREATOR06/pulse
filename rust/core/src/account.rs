@@ -27,6 +27,8 @@ const ACTIVE_ACCOUNT_USERNAME: &str = "current";
 const DEVICE_ID: u32 = 1;
 const SIGNED_PREKEY_ID: u32 = 1;
 const KYBER_PREKEY_ID: u32 = 1;
+const PREKEY_BUNDLE_STATE_RECORD: &str = "signed-prekey-state-v1";
+const MAX_SIGNED_PREKEY_ID: u32 = 0x00ff_ffff;
 const INITIAL_ONE_TIME_PREKEYS: u32 = 100;
 const MAX_ONE_TIME_PREKEY_ID: u32 = 0x00ff_ffff;
 const ONE_TIME_PREKEY_INDEX_RECORD: &str = "one-time-prekey-index-v1";
@@ -39,6 +41,28 @@ struct OneTimePreKeyIndex {
     next_id: u32,
     active_ids: Vec<u32>,
     unpublished_ids: Vec<u32>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedPreKeyState {
+    signed_id: u32,
+    next_signed_id: u32,
+    kyber_id: u32,
+    next_kyber_id: u32,
+    pending_publication: bool,
+}
+
+impl Default for SignedPreKeyState {
+    fn default() -> Self {
+        Self {
+            signed_id: SIGNED_PREKEY_ID,
+            next_signed_id: SIGNED_PREKEY_ID + 1,
+            kyber_id: KYBER_PREKEY_ID,
+            next_kyber_id: KYBER_PREKEY_ID + 1,
+            pending_publication: false,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -69,6 +93,8 @@ pub enum AccountError {
     InvalidMessageText,
     #[error("system clock is before the Unix epoch")]
     Clock,
+    #[error("signed pre-key identifiers are exhausted")]
+    PreKeyIdsExhausted,
     #[error("the operating system random number generator failed")]
     Random,
     #[error("relay challenge could not be signed: {0}")]
@@ -192,6 +218,96 @@ impl LocalAccount {
 
     pub fn public_bundle(&self) -> &PublicDeviceBundle {
         &self.public_bundle
+    }
+
+    /// Rotates both signed pre-key types in the encrypted vault and marks the
+    /// new public bundle pending until the authenticated relay confirms it.
+    /// Retired private records remain available to finish sessions created
+    /// from bundles fetched before the rotation.
+    pub fn rotate_signed_prekeys(&mut self) -> Result<PublicDeviceBundle, AccountError> {
+        let transaction = self.vault.begin_signal_transaction()?;
+        let mut state = load_signed_prekey_state(&transaction)?;
+        if state.next_signed_id > MAX_SIGNED_PREKEY_ID || state.next_kyber_id > MAX_SIGNED_PREKEY_ID
+        {
+            return Err(AccountError::PreKeyIdsExhausted);
+        }
+
+        let mut seed = Zeroizing::new([0u8; 32]);
+        let mut os_rng = OsRng;
+        os_rng
+            .try_fill_bytes(seed.as_mut())
+            .map_err(|_| AccountError::Random)?;
+        let mut rng = StdRng::from_seed(*seed);
+        seed.zeroize();
+
+        let mut stores = transaction.stores();
+        let identity = futures_executor::block_on(stores.identities.get_identity_key_pair())?;
+        let signed_key = KeyPair::generate(&mut rng);
+        let kyber_key = kem::KeyPair::generate(kem::KeyType::Kyber1024, &mut rng);
+        let signed_signature = identity
+            .private_key()
+            .calculate_signature(&signed_key.public_key.serialize(), &mut rng)
+            .map_err(libsignal_protocol::SignalProtocolError::from)?;
+        let kyber_signature = identity
+            .private_key()
+            .calculate_signature(&kyber_key.public_key.serialize(), &mut rng)
+            .map_err(libsignal_protocol::SignalProtocolError::from)?;
+        let now = unix_time_ms()?;
+
+        let signed_id = state.next_signed_id;
+        let kyber_id = state.next_kyber_id;
+        let signed_record = SignedPreKeyRecord::new(
+            SignedPreKeyId::try_from(signed_id).map_err(|_| AccountError::InvalidEncryptedState)?,
+            Timestamp::from_epoch_millis(now),
+            &signed_key,
+            &signed_signature,
+        );
+        let kyber_record = KyberPreKeyRecord::new(
+            KyberPreKeyId::try_from(kyber_id).map_err(|_| AccountError::InvalidEncryptedState)?,
+            Timestamp::from_epoch_millis(now),
+            &kyber_key,
+            &kyber_signature,
+        );
+        futures_executor::block_on(async {
+            stores
+                .signed_pre_keys
+                .save_signed_pre_key(signed_id.into(), &signed_record)
+                .await?;
+            stores
+                .kyber_pre_keys
+                .save_kyber_pre_key(kyber_id.into(), &kyber_record)
+                .await
+        })?;
+        drop(stores);
+
+        state.signed_id = signed_id;
+        state.next_signed_id = signed_id.saturating_add(1);
+        state.kyber_id = kyber_id;
+        state.next_kyber_id = kyber_id.saturating_add(1);
+        state.pending_publication = true;
+        save_signed_prekey_state(&transaction, &state)?;
+        let bundle = load_public_bundle(&transaction, self.hashed_usid.clone())?;
+        transaction.commit()?;
+        self.public_bundle = bundle.clone();
+        Ok(bundle)
+    }
+
+    /// Returns whether a rotated bundle still needs relay acknowledgement.
+    pub fn signed_prekeys_pending_publication(&self) -> Result<bool, AccountError> {
+        let transaction = self.vault.begin_signal_transaction()?;
+        let pending = load_signed_prekey_state(&transaction)?.pending_publication;
+        transaction.commit()?;
+        Ok(pending)
+    }
+
+    /// Clears the pending marker only after the relay confirms the bundle.
+    pub fn mark_signed_prekeys_published(&self) -> Result<(), AccountError> {
+        let transaction = self.vault.begin_signal_transaction()?;
+        let mut state = load_signed_prekey_state(&transaction)?;
+        state.pending_publication = false;
+        save_signed_prekey_state(&transaction, &state)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     /// Generates enough fresh one-time pre-keys to reach `target_count` and
@@ -499,11 +615,12 @@ pub(crate) fn load_public_bundle(
 ) -> Result<PublicDeviceBundle, AccountError> {
     let stores = transaction.stores();
     let index = load_one_time_prekey_index(transaction, &stores.pre_keys)?;
+    let signed_prekey_state = load_signed_prekey_state(transaction)?;
     let bundle = futures_executor::block_on(async {
         let identity = stores.identities.get_identity_key_pair().await?;
         let registration_id = stores.identities.get_local_registration_id().await?;
-        let signed_id: SignedPreKeyId = SIGNED_PREKEY_ID.into();
-        let kyber_id: KyberPreKeyId = KYBER_PREKEY_ID.into();
+        let signed_id: SignedPreKeyId = signed_prekey_state.signed_id.into();
+        let kyber_id: KyberPreKeyId = signed_prekey_state.kyber_id.into();
         let signed = stores.signed_pre_keys.get_signed_pre_key(signed_id).await?;
         let kyber = stores.kyber_pre_keys.get_kyber_pre_key(kyber_id).await?;
         let mut one_time_pre_keys = Vec::with_capacity(index.active_ids.len());
@@ -526,12 +643,12 @@ pub(crate) fn load_public_bundle(
             registration_id,
             identity_key: identity.identity_key().serialize().to_vec(),
             signed_pre_key: PublicSignedKey {
-                id: SIGNED_PREKEY_ID,
+                id: signed_prekey_state.signed_id,
                 public_key: signed.public_key()?.serialize().to_vec(),
                 signature: signed.signature()?,
             },
             kyber_pre_key: PublicSignedKey {
-                id: KYBER_PREKEY_ID,
+                id: signed_prekey_state.kyber_id,
                 public_key: kyber.public_key()?.serialize().to_vec(),
                 signature: kyber.signature()?,
             },
@@ -540,6 +657,46 @@ pub(crate) fn load_public_bundle(
     })?;
     drop(stores);
     Ok(bundle)
+}
+
+fn load_signed_prekey_state(
+    transaction: &crate::vault::SignalVaultTransaction,
+) -> Result<SignedPreKeyState, AccountError> {
+    let state = match transaction.load_app_record(PREKEY_BUNDLE_STATE_RECORD)? {
+        Some(bytes) => serde_json::from_slice::<SignedPreKeyState>(&bytes)
+            .map_err(|_| AccountError::InvalidEncryptedState)?,
+        None => SignedPreKeyState::default(),
+    };
+    if state.signed_id == 0
+        || state.kyber_id == 0
+        || state.signed_id > MAX_SIGNED_PREKEY_ID
+        || state.kyber_id > MAX_SIGNED_PREKEY_ID
+        || state.next_signed_id <= state.signed_id
+        || state.next_kyber_id <= state.kyber_id
+        || state.next_signed_id > MAX_SIGNED_PREKEY_ID + 1
+        || state.next_kyber_id > MAX_SIGNED_PREKEY_ID + 1
+    {
+        return Err(AccountError::InvalidEncryptedState);
+    }
+    Ok(state)
+}
+
+fn save_signed_prekey_state(
+    transaction: &crate::vault::SignalVaultTransaction,
+    state: &SignedPreKeyState,
+) -> Result<(), AccountError> {
+    let bytes = serde_json::to_vec(state).map_err(|_| AccountError::InvalidEncryptedState)?;
+    transaction.save_app_record(PREKEY_BUNDLE_STATE_RECORD, &bytes)?;
+    Ok(())
+}
+
+fn unix_time_ms() -> Result<u64, AccountError> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| AccountError::Clock)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| AccountError::Clock)
 }
 
 fn load_one_time_prekey_index(
@@ -715,6 +872,77 @@ mod tests {
         transaction
             .commit()
             .expect("commit read-only account check");
+    }
+
+    #[test]
+    fn signed_prekey_rotation_is_signed_persisted_and_retryable() {
+        let directory = tempfile::tempdir().expect("temporary account data directory");
+        let usid = "ac".repeat(32);
+        let vault = SignalVault::open_with_test_key(directory.path(), &usid, [0x53; 32]);
+        let mut account = create_vault(&usid, vault).expect("create local protocol account");
+        let previous = account.public_bundle().clone();
+
+        assert!(
+            !account
+                .signed_prekeys_pending_publication()
+                .expect("read initial publication status")
+        );
+        let rotated = account
+            .rotate_signed_prekeys()
+            .expect("rotate signed EC and Kyber keys");
+        assert_eq!(rotated.signed_pre_key.id, previous.signed_pre_key.id + 1);
+        assert_eq!(rotated.kyber_pre_key.id, previous.kyber_pre_key.id + 1);
+        assert_ne!(
+            rotated.signed_pre_key.public_key,
+            previous.signed_pre_key.public_key
+        );
+        assert_ne!(
+            rotated.kyber_pre_key.public_key,
+            previous.kyber_pre_key.public_key
+        );
+        validate_public_device_bundle(&rotated).expect("rotated bundle signatures verify");
+        assert!(
+            account
+                .signed_prekeys_pending_publication()
+                .expect("read pending publication status")
+        );
+
+        let reopened = SignalVault::open_with_test_key(directory.path(), &usid, [0x53; 32]);
+        let transaction = reopened
+            .begin_signal_transaction()
+            .expect("reopen account after rotation");
+        let persisted = load_public_bundle(&transaction, hashed_usid(&usid))
+            .expect("load rotated public bundle");
+        assert_eq!(persisted, rotated);
+        assert!(
+            load_signed_prekey_state(&transaction)
+                .expect("load publication state")
+                .pending_publication
+        );
+        let stores = transaction.stores();
+        futures_executor::block_on(async {
+            stores
+                .signed_pre_keys
+                .get_signed_pre_key(previous.signed_pre_key.id.into())
+                .await
+                .expect("retain retired EC key for in-flight sessions");
+            stores
+                .kyber_pre_keys
+                .get_kyber_pre_key(previous.kyber_pre_key.id.into())
+                .await
+                .expect("retain retired Kyber key for in-flight sessions");
+        });
+        drop(stores);
+        transaction.commit().expect("finish reopened key check");
+
+        account
+            .mark_signed_prekeys_published()
+            .expect("clear publication marker after relay acknowledgement");
+        assert!(
+            !account
+                .signed_prekeys_pending_publication()
+                .expect("read acknowledged publication status")
+        );
     }
 
     #[test]
