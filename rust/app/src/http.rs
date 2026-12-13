@@ -1101,7 +1101,7 @@ mod tests {
         Request::builder()
             .method(method)
             .uri(uri)
-            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .body(axum::body::Body::empty())
             .expect("build authenticated request")
     }
@@ -1115,7 +1115,7 @@ mod tests {
         Request::builder()
             .method(method)
             .uri(uri)
-            .header(AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
             .header("content-type", "application/json")
             .body(axum::body::Body::from(body.to_string()))
             .expect("build authenticated JSON request")
