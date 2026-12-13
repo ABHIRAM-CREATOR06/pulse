@@ -1,9 +1,15 @@
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
@@ -24,9 +30,15 @@ const MAX_DEVICE_ID: u32 = 127;
 struct AppState {
     auth: RelayAuthStore,
     mailbox: MailboxStore,
+    rate_limiter: IpRateLimiter,
 }
 
 pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
+    let state = AppState {
+        auth,
+        mailbox,
+        rate_limiter: IpRateLimiter::default(),
+    };
     Router::new()
         .route("/healthz", get(health))
         .route("/v1/auth/challenge", post(issue_challenge))
@@ -45,7 +57,95 @@ pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
             axum::routing::delete(acknowledge_message),
         )
         .layer(DefaultBodyLimit::max(512 * 1024))
-        .with_state(AppState { auth, mailbox })
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_ip_rate_limit,
+        ))
+        .with_state(state)
+}
+
+const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_RATE_LIMIT_KEYS: usize = 16_384;
+
+#[derive(Clone, Default)]
+struct IpRateLimiter {
+    windows: Arc<Mutex<HashMap<(IpAddr, &'static str), RateWindow>>>,
+}
+
+struct RateWindow {
+    started_at: Instant,
+    requests: u32,
+}
+
+impl IpRateLimiter {
+    fn allow(&self, ip: IpAddr, bucket: &'static str, limit: u32, now: Instant) -> bool {
+        let Ok(mut windows) = self.windows.lock() else {
+            return false;
+        };
+        let key = (ip, bucket);
+        if !windows.contains_key(&key) && windows.len() >= MAX_RATE_LIMIT_KEYS {
+            windows.retain(|_, window| now.duration_since(window.started_at) < RATE_WINDOW);
+            if windows.len() >= MAX_RATE_LIMIT_KEYS {
+                return false;
+            }
+        }
+        let window = windows.entry(key).or_insert(RateWindow {
+            started_at: now,
+            requests: 0,
+        });
+        if now.duration_since(window.started_at) >= RATE_WINDOW {
+            window.started_at = now;
+            window.requests = 0;
+        }
+        if window.requests >= limit {
+            return false;
+        }
+        window.requests += 1;
+        true
+    }
+}
+
+fn rate_limit_policy(method: &axum::http::Method, path: &str) -> Option<(&'static str, u32)> {
+    use axum::http::Method;
+    if method == Method::POST {
+        match path {
+            "/v1/auth/challenge" => Some(("challenge", 30)),
+            "/v1/auth/register" => Some(("register", 10)),
+            "/v1/auth/session" => Some(("session", 30)),
+            "/v1/messages" => Some(("message-send", 120)),
+            path if path.starts_with("/v1/keys/") && path.ends_with("/claim") => {
+                Some(("prekey-claim", 120))
+            }
+            _ => None,
+        }
+    } else if method == Method::GET && path == "/v1/messages" {
+        Some(("message-receive", 120))
+    } else {
+        None
+    }
+}
+
+async fn enforce_ip_rate_limit(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some((bucket, limit)) = rate_limit_policy(request.method(), request.uri().path()) else {
+        return next.run(request).await;
+    };
+    let ip = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| peer.0.ip());
+    if !state.rate_limiter.allow(ip, bucket, limit, Instant::now()) {
+        let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("60"),
+        );
+        return response;
+    }
+    next.run(request).await
 }
 
 #[derive(Serialize)]
@@ -286,7 +386,7 @@ fn authenticated(
     headers: &HeaderMap,
 ) -> Result<([u8; 32], crate::relay_auth::RelayPrincipal), ApiError> {
     let value = headers
-        .get(AUTHORIZATION)
+        .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(ApiError::Auth(RelayAuthError::InvalidProof))?;

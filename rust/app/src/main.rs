@@ -31,9 +31,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let local_addr = listener.local_addr()?;
 
     println!("Pulse listening on http://{local_addr}");
-    axum::serve(listener, http::router(relay_auth, mailbox))
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        http::router(relay_auth, mailbox)
+            .into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
     Ok(())
 }
