@@ -165,6 +165,26 @@ impl LocalAccount {
         create_vault(usid, SignalVault::open_with_test_key(root, usid, key))
     }
 
+    /// Reopens a test account with its injected vault key.
+    #[cfg(feature = "test-support")]
+    pub fn open_with_test_key(
+        root: &Path,
+        usid: &str,
+        key: [u8; 32],
+    ) -> Result<Self, AccountError> {
+        validate_usid(usid)?;
+        let vault = SignalVault::open_with_test_key(root, usid, key);
+        let transaction = vault.begin_signal_transaction()?;
+        let bundle = load_public_bundle(&transaction, hashed_usid(usid))?;
+        transaction.commit()?;
+        Ok(Self {
+            usid: Zeroizing::new(usid.to_owned()),
+            hashed_usid: hashed_usid(usid),
+            vault,
+            public_bundle: bundle,
+        })
+    }
+
     /// Creates a new account and selects it as the active local profile.
     pub fn create() -> Result<Self, AccountError> {
         let mut secret = Zeroizing::new([0u8; 32]);

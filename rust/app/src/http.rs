@@ -1113,11 +1113,31 @@ mod tests {
                 .expect("decrypt Alice's first message"),
             b"hello Bob"
         );
+        drop(bob);
+        let bob =
+            LocalAccount::open_with_test_key(&directory.path().join("bob"), &bob_usid, [0xB2; 32])
+                .expect("recover Bob's account after a client restart");
+        let response = app
+            .clone()
+            .oneshot(bearer_request("GET", "/v1/messages", &bob_token))
+            .await
+            .expect("retry Bob's inbox after the acknowledgement was lost");
+        let repeated_inbox: Vec<MailboxMessage> = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("read retried Bob's mailbox response"),
+        )
+        .expect("parse retried Bob's inbox");
+        assert_eq!(repeated_inbox.len(), 1);
+        assert!(matches!(
+            bob.decrypt_from(&alice_usid, &repeated_inbox[0].envelope),
+            Err(pulse_core::account::AccountError::ReplayedMessage)
+        ));
         let response = app
             .clone()
             .oneshot(bearer_request(
                 "DELETE",
-                &format!("/v1/messages/{}", first.delivery_id),
+                &format!("/v1/messages/{}", repeated_inbox[0].delivery_id),
                 &bob_token,
             ))
             .await

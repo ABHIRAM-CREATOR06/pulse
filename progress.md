@@ -1,6 +1,6 @@
 # Pulse Development Progress
 
-**Updated:** 2026-12-13  
+**Updated:** 2026-12-15
 **Current scope:** Native desktop messaging prototype and loopback relay. This status describes implemented repository work; it is not a production-readiness or security assessment.
 
 ## Verified recently
@@ -12,7 +12,7 @@
 - Signed EC/Kyber keys refresh after seven days, and OPKs refill to a local target of 100 on sign-in and every ten minutes while connected. Publication failures remain retryable; retired private keys are retained.
 - Relay quotas persist as hashed-IP windows in SQLite and are shared by processes using the same database. Optional exact-IP trusted proxies may supply a single `X-Forwarded-For` address. The relay remains loopback-only.
 - Windows regression checks cover limiter bucket isolation/reset and `429 Retry-After`, session renewal, and mailbox restart with partial acknowledgement.
-- Latest implementation commits are pushed to GitHub and Tangled; this document records the outstanding work.
+- Latest implementation commit `40bd7ea` is pushed to GitHub. Tangled rejected the configured SSH key, and its HTTPS endpoint did not resolve from this environment.
 
 ## Remaining for a dependable prototype
 
@@ -20,7 +20,7 @@
 - [ ] Run the desktop, vault, ratchet, and two-client messaging scenarios on macOS and Linux, including OS keyring behavior.
 - [x] Add and run regression coverage for in-memory relay IP quotas, session renewal, and mailbox restart/partial acknowledgement.
 - [ ] Run the new SQLite-persistence and trusted-proxy quota checks against the current implementation.
-- [ ] Expand recovery coverage for account isolation, corrupt or partial vault migrations, mailbox retry behavior, invalid-message recovery, and client recovery after partial inbox acknowledgement.
+- [ ] Expand recovery coverage for account isolation, corrupt or partial vault migrations, mailbox retry behavior, and invalid-message recovery. A client-restart-after-decrypt-before-ack regression case is now added but still needs execution.
 - [ ] Validate key refresh and one-time pre-key refill failure/retry behavior through end-to-end relay flows.
 - [ ] Review the threat model and persistence behavior across supported operating systems before making security claims.
 
