@@ -1,6 +1,7 @@
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -17,6 +18,7 @@ use pulse_core::{
     messaging::EncryptedEnvelope,
 };
 use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
 
 use crate::{
     mailbox::{MailboxError, MailboxMessage, MailboxStore},
@@ -24,12 +26,14 @@ use crate::{
 };
 
 const MAX_DEVICE_ID: u32 = 127;
+const MAX_CONCURRENT_REQUESTS: usize = 128;
 
 #[derive(Clone)]
 struct AppState {
     auth: RelayAuthStore,
     mailbox: MailboxStore,
     trusted_proxy_ips: HashSet<IpAddr>,
+    request_slots: Arc<Semaphore>,
 }
 
 pub fn router(auth: RelayAuthStore, mailbox: MailboxStore) -> Router {
@@ -45,6 +49,7 @@ pub fn router_with_trusted_proxies(
         auth,
         mailbox,
         trusted_proxy_ips,
+        request_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_REQUESTS)),
     };
     Router::new()
         .route("/healthz", get(health))
@@ -69,10 +74,30 @@ pub fn router_with_trusted_proxies(
             state.clone(),
             enforce_ip_rate_limit,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_concurrency_limit,
+        ))
         .with_state(state)
 }
 
 const RATE_WINDOW_MS: u64 = 60_000;
+
+async fn enforce_concurrency_limit(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Ok(_permit) = state.request_slots.clone().try_acquire_owned() else {
+        let mut response = StatusCode::SERVICE_UNAVAILABLE.into_response();
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("1"),
+        );
+        return response;
+    };
+    next.run(request).await
+}
 
 fn rate_limit_policy(method: &axum::http::Method, path: &str) -> Option<(&'static str, u32)> {
     use axum::http::Method;

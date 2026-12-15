@@ -28,7 +28,7 @@
 
 - [ ] Add multi-host rate-limit sharing; current quotas share only through the same SQLite database.
 - [ ] Define signed-key expiry and last-resort Kyber pre-key reuse behavior. Retired private keys remain stored while old bundle validity is unbounded.
-- [ ] Define and enforce deployment request, connection, and resource limits at the service and edge.
+- [ ] Add shared multi-host quotas and define edge connection/request limits. The service now caps request bodies, mailbox storage, per-IP request rates, and concurrent requests.
 - [ ] Deploy only with TLS termination and edge rate limits after the security and cross-platform gates pass. The relay currently binds to loopback.
 
 ## Later product work
