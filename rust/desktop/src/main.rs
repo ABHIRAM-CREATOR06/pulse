@@ -7,6 +7,7 @@ use std::{
 use eframe::egui;
 #[path = "../../../pulse_by_halonyx_brand_kit_v2/pulse_by_halonyx_brand_kit/rust/pulse_theme.rs"]
 mod pulse_theme;
+mod visuals;
 use pulse_core::account::{LocalAccount, PublicDeviceBundle, VerifiedContact};
 use pulse_core::atproto::resolve_handle;
 use pulse_core::dlp::{Config, CustomRule, Engine, Mode, ScanResult, Severity};
@@ -26,6 +27,11 @@ fn main() -> eframe::Result {
         "Pulse",
         options,
         Box::new(|creation_context| {
+            pulse_theme::install_fonts(&creation_context.egui_ctx);
+            pulse_theme::apply_interface_scale(
+                &creation_context.egui_ctx,
+                pulse_theme::DEFAULT_INTERFACE_SCALE,
+            );
             let mut app = PulseDesktop::default();
             if let Some(storage) = creation_context.storage {
                 if let Some(config) = eframe::get_value(storage, "dlp_config") {
@@ -514,23 +520,29 @@ impl eframe::App for PulseDesktop {
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
             egui::Panel::top("pulse-header")
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.heading("Pulse");
-                        ui.small("BY HALONYX");
+                        ui.label(
+                            egui::RichText::new("Pulse")
+                                .font(pulse_theme::semibold(pulse_theme::WORDMARK)),
+                        );
+                        ui.label(
+                            egui::RichText::new("BY HALONYX")
+                                .size(pulse_theme::LABEL)
+                                .color(visuals::text_color(ui, true)),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             egui::Frame::new()
                                 .fill(pulse_theme::LIME)
                                 .corner_radius(egui::CornerRadius::same(4))
-                                .inner_margin(egui::Margin::symmetric(8, 3))
+                                .inner_margin(egui::Margin::symmetric(10, 4))
                                 .show(ui, |ui| {
                                     ui.label(
                                         egui::RichText::new("EXPERIMENTAL")
                                             .color(pulse_theme::INK)
-                                            .small(),
+                                            .size(pulse_theme::LABEL),
                                     );
                                 });
                             ui.label(if self.account.is_some() {
@@ -545,7 +557,7 @@ impl eframe::App for PulseDesktop {
 
             let mut selected_page = self.page;
             egui::Panel::left("pulse-navigation")
-                .exact_size(212.0)
+                .exact_size(pulse_theme::SIDEBAR)
                 .resizable(false)
                 .show_separator_line(true)
                 .show(ui, |ui| {
@@ -554,56 +566,93 @@ impl eframe::App for PulseDesktop {
                             .accessibility_role(egui::Role::Navigation)
                             .accessibility_label("Workspace"),
                         |ui| {
-                            egui::ScrollArea::vertical()
-                                .auto_shrink([false, false])
+                            egui::Frame::new()
+                                .fill(if ui.visuals().dark_mode {
+                                    pulse_theme::INK_RAISED
+                                } else {
+                                    pulse_theme::WHITE
+                                })
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(pulse_theme::SPACE_3 as i8))
                                 .show(ui, |ui| {
-                                    egui::Frame::new()
-                                        .fill(pulse_theme::INK_RAISED)
-                                        .corner_radius(egui::CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::same(12))
+                                    let available = ui.available_size();
+                                    egui::ScrollArea::vertical()
+                                        .max_height(
+                                            (available.y
+                                                - pulse_theme::TARGET
+                                                - pulse_theme::SPACE_4)
+                                                .max(0.0),
+                                        )
+                                        .auto_shrink([false, false])
                                         .show(ui, |ui| {
-                                            ui.set_min_size(ui.available_size());
-                                            ui.weak("WORKSPACE");
-                                            ui.selectable_value(
-                                                &mut selected_page,
-                                                Page::Chats,
-                                                "Chats",
-                                            );
-                                            ui.selectable_value(
-                                                &mut selected_page,
-                                                Page::Contacts,
-                                                "Contacts",
-                                            );
-                                            ui.selectable_value(
-                                                &mut selected_page,
-                                                Page::Account,
-                                                "Local account",
-                                            );
-                                            ui.add_space(12.0);
-                                            ui.weak("TOOLS");
-                                            ui.selectable_value(
-                                                &mut selected_page,
-                                                Page::DataProtection,
-                                                "Data protection",
-                                            );
-                                            ui.selectable_value(
-                                                &mut selected_page,
-                                                Page::IdentityDiscovery,
-                                                "AT Protocol lookup",
-                                            );
-                                            ui.add_space(12.0);
-                                            ui.weak("PREFERENCES");
-                                            ui.selectable_value(
-                                                &mut selected_page,
-                                                Page::Settings,
-                                                "Settings",
-                                            );
+                                            for (section, items) in [
+                                                (
+                                                    "WORKSPACE",
+                                                    &[
+                                                        (
+                                                            Page::Chats,
+                                                            "Chats",
+                                                            visuals::Icon::Chats,
+                                                        ),
+                                                        (
+                                                            Page::Contacts,
+                                                            "Contacts",
+                                                            visuals::Icon::Contacts,
+                                                        ),
+                                                        (
+                                                            Page::Account,
+                                                            "Local account",
+                                                            visuals::Icon::Account,
+                                                        ),
+                                                    ][..],
+                                                ),
+                                                (
+                                                    "TOOLS",
+                                                    &[
+                                                        (
+                                                            Page::DataProtection,
+                                                            "Data protection",
+                                                            visuals::Icon::Protection,
+                                                        ),
+                                                        (
+                                                            Page::IdentityDiscovery,
+                                                            "AT Protocol lookup",
+                                                            visuals::Icon::Lookup,
+                                                        ),
+                                                    ][..],
+                                                ),
+                                                (
+                                                    "PREFERENCES",
+                                                    &[(
+                                                        Page::Settings,
+                                                        "Settings",
+                                                        visuals::Icon::Settings,
+                                                    )][..],
+                                                ),
+                                            ] {
+                                                visuals::section_label(ui, section);
+                                                for &(page, label, icon) in items {
+                                                    if visuals::nav_item(
+                                                        ui,
+                                                        label,
+                                                        icon,
+                                                        selected_page == page,
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        selected_page = page;
+                                                    }
+                                                }
+                                            }
                                         });
+                                    visuals::account_footer(ui, self.account.is_some());
+                                    ui.set_min_size(available);
                                 });
                         },
                     );
                 });
 
+            self.page = selected_page;
             egui::CentralPanel::default().show(ui, |ui| {
                 let content_fill = if self.dark_theme {
                     pulse_theme::INK_RAISED
@@ -613,7 +662,7 @@ impl eframe::App for PulseDesktop {
                 egui::Frame::new()
                     .fill(content_fill)
                     .corner_radius(egui::CornerRadius::same(8))
-                    .inner_margin(egui::Margin::same(20))
+                    .inner_margin(egui::Margin::same(pulse_theme::SPACE_8 as i8))
                     .show(ui, |ui| {
                         let available_size = ui.available_size();
                         ui.scope_builder(
@@ -655,7 +704,6 @@ impl eframe::App for PulseDesktop {
                         ui.set_min_size(available_size);
                     });
             });
-            self.page = selected_page;
         });
     }
 
@@ -1020,36 +1068,82 @@ impl PulseDesktop {
     }
 
     fn show_chats(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.heading("Messages");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let connection = if self.relay_session.is_some() {
-                    "Relay connected"
-                } else {
-                    "Local mode"
-                };
-                ui.weak(connection);
-            });
+        let connection = if self.relay_session.is_some() {
+            "Relay connected"
+        } else {
+            "Local mode"
+        };
+        let badge_width = ui.ctx().fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(
+                    connection.to_owned(),
+                    egui::FontId::proportional(pulse_theme::META),
+                    egui::Color32::WHITE,
+                )
+                .size()
+                .x
+        }) + pulse_theme::SPACE_3 * 2.0;
+        ui.horizontal_top(|ui| {
+            let title_width = (ui.available_width() - badge_width - pulse_theme::SPACE_4).max(0.0);
+            ui.allocate_ui_with_layout(
+                egui::vec2(title_width, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(title_width);
+                    visuals::text(
+                        ui,
+                        "Messages",
+                        pulse_theme::semibold(pulse_theme::PAGE_TITLE),
+                        visuals::text_color(ui, false),
+                        pulse_theme::TITLE_LINE,
+                        false,
+                    );
+                    ui.add_space(pulse_theme::SPACE_1);
+                    visuals::text(
+                        ui,
+                        "End-to-end encrypted conversations with contacts you have verified.",
+                        egui::FontId::proportional(pulse_theme::BODY),
+                        visuals::text_color(ui, true),
+                        pulse_theme::BODY_LINE,
+                        false,
+                    );
+                },
+            );
+            egui::Frame::new()
+                .stroke(egui::Stroke::new(1.0, pulse_theme::SOFT_INK))
+                .corner_radius(egui::CornerRadius::same(16))
+                .inner_margin(egui::Margin::symmetric(
+                    pulse_theme::SPACE_3 as i8,
+                    pulse_theme::SPACE_1 as i8,
+                ))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(connection)
+                            .size(pulse_theme::META)
+                            .color(visuals::text_color(ui, true)),
+                    );
+                });
         });
-        ui.weak("End-to-end encrypted conversations with contacts you have verified.");
-        ui.add_space(12.0);
+        ui.add_space(pulse_theme::SPACE_4);
+        ui.separator();
+        ui.add_space(pulse_theme::SPACE_6);
         let Some(account) = self.account.as_ref() else {
             centered_empty_state(
                 ui,
                 "Set up your private workspace",
                 "Your identity and encrypted history stay on this device. Create a local account to add verified contacts and start messaging.",
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(primary_action("Create or open account")).clicked() {
-                            self.page = Page::Account;
-                        }
-                        if ui.button("Explore data protection").clicked() {
-                            self.page = Page::DataProtection;
-                        }
-                        if ui.button("Settings").clicked() {
-                            self.page = Page::Settings;
-                        }
-                    });
+                |ui| match visuals::action_row(
+                    ui,
+                    &[
+                        ("Create or open account", visuals::Action::Primary),
+                        ("Explore data protection", visuals::Action::Secondary),
+                        ("Settings", visuals::Action::Ghost),
+                    ],
+                ) {
+                    Some(0) => self.page = Page::Account,
+                    Some(1) => self.page = Page::DataProtection,
+                    Some(2) => self.page = Page::Settings,
+                    _ => {}
                 },
             );
             return;
@@ -1059,37 +1153,18 @@ impl PulseDesktop {
                 ui,
                 "Your conversations start here",
                 "Add someone with their Pulse ID or exchange a public key bundle. Compare safety numbers out of band before marking a contact as verified.",
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(primary_action("Add a verified contact")).clicked() {
-                            self.page = Page::Contacts;
-                        }
-                        if ui.button("Connect to relay").clicked() {
-                            self.page = Page::Settings;
-                        }
-                        if ui.button("Review privacy tools").clicked() {
-                            self.page = Page::DataProtection;
-                        }
-                    });
-                    ui.add_space(16.0);
-                    ui.heading("What you can do");
-                    ui.horizontal_wrapped(|ui| {
-                        feature_card(
-                            ui,
-                            "Verify",
-                            "Compare safety numbers before trusting a contact.",
-                        );
-                        feature_card(
-                            ui,
-                            "Message",
-                            "Encrypt locally and deliver through your relay.",
-                        );
-                        feature_card(
-                            ui,
-                            "Protect",
-                            "Scan drafts for sensitive data before sending.",
-                        );
-                    });
+                |ui| match visuals::action_row(
+                    ui,
+                    &[
+                        ("Add a verified contact", visuals::Action::Primary),
+                        ("Connect to relay", visuals::Action::Secondary),
+                        ("Review privacy tools", visuals::Action::Ghost),
+                    ],
+                ) {
+                    Some(0) => self.page = Page::Contacts,
+                    Some(1) => self.page = Page::Settings,
+                    Some(2) => self.page = Page::DataProtection,
+                    _ => {}
                 },
             );
             return;
@@ -2094,24 +2169,6 @@ fn mode_name(mode: Mode) -> &'static str {
     }
 }
 
-fn workspace_empty_state(ui: &mut egui::Ui, title: &str, description: &str) {
-    egui::Frame::new()
-        .fill(if ui.visuals().dark_mode {
-            pulse_theme::INK_RAISED
-        } else {
-            pulse_theme::PAPER
-        })
-        .corner_radius(egui::CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(24))
-        .show(ui, |ui| {
-            ui.set_max_width(ui.available_width());
-            ui.heading(egui::RichText::new(title).size(26.0));
-            ui.add_space(6.0);
-            ui.label(description);
-        });
-    ui.add_space(14.0);
-}
-
 fn centered_empty_state(
     ui: &mut egui::Ui,
     title: &str,
@@ -2123,18 +2180,103 @@ fn centered_empty_state(
     let previous_height = ui
         .ctx()
         .data(|data| data.get_temp::<f32>(height_id))
-        .unwrap_or_default();
+        .unwrap_or(320.0);
     let vertical_offset = ((available.y - previous_height) * 0.5).max(0.0);
     ui.allocate_ui_with_layout(
         available,
         egui::Layout::top_down(egui::Align::Center),
         |ui| {
             ui.add_space(vertical_offset);
-            let content_top = ui.min_rect().top();
-            ui.set_max_width(760.0_f32.min(available.x));
-            workspace_empty_state(ui, title, description);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Center), content);
-            let content_height = (ui.min_rect().bottom() - content_top).max(0.0);
+            let card_width = pulse_theme::CARD_WIDTH.min(available.x);
+            let mut content_height = 0.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(card_width, 0.0),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    let frame = egui::Frame::new()
+                        .fill(if ui.visuals().dark_mode {
+                            pulse_theme::INK_HOVER
+                        } else {
+                            pulse_theme::PAPER
+                        })
+                        .stroke(egui::Stroke::new(1.0, pulse_theme::SOFT_INK))
+                        .corner_radius(egui::CornerRadius::same(16))
+                        .inner_margin(egui::Margin::same(pulse_theme::SPACE_10 as i8))
+                        .show(ui, |ui| {
+                            let inner_width = (card_width - pulse_theme::SPACE_10 * 2.0).max(0.0);
+                            ui.set_width(inner_width);
+                            ui.vertical_centered(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(pulse_theme::ICON_LARGE),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    rect.center(),
+                                    rect.width() * 0.5,
+                                    if ui.visuals().dark_mode {
+                                        pulse_theme::INK_RAISED
+                                    } else {
+                                        pulse_theme::WHITE
+                                    },
+                                );
+                                visuals::draw_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(
+                                        rect.center(),
+                                        egui::Vec2::splat(pulse_theme::SPACE_8 * 1.5),
+                                    ),
+                                    visuals::Icon::Shield,
+                                    if ui.visuals().dark_mode {
+                                        pulse_theme::LIME
+                                    } else {
+                                        pulse_theme::INK
+                                    },
+                                );
+                                ui.add_space(pulse_theme::SPACE_4);
+                                visuals::text(
+                                    ui,
+                                    title,
+                                    pulse_theme::semibold(pulse_theme::EMPTY_TITLE),
+                                    visuals::text_color(ui, false),
+                                    pulse_theme::EMPTY_TITLE * 1.2,
+                                    true,
+                                );
+                                ui.add_space(pulse_theme::SPACE_3);
+                                let body_width = ui
+                                    .ctx()
+                                    .fonts_mut(|fonts| {
+                                        fonts
+                                            .layout_no_wrap(
+                                                "0".repeat(52),
+                                                egui::FontId::proportional(pulse_theme::EMPTY_BODY),
+                                                egui::Color32::WHITE,
+                                            )
+                                            .size()
+                                            .x
+                                    })
+                                    .min(inner_width);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(body_width, 0.0),
+                                    egui::Layout::top_down(egui::Align::Center),
+                                    |ui| {
+                                        ui.set_width(body_width);
+                                        visuals::text(
+                                            ui,
+                                            description,
+                                            egui::FontId::proportional(pulse_theme::EMPTY_BODY),
+                                            visuals::text_color(ui, true),
+                                            pulse_theme::EMPTY_LINE,
+                                            true,
+                                        );
+                                    },
+                                );
+                                ui.add_space(pulse_theme::SPACE_6 + pulse_theme::SPACE_1);
+                                content(ui);
+                            });
+                        });
+                    content_height = frame.response.rect.height();
+                },
+            );
             ui.ctx().data_mut(|data| {
                 data.insert_temp(height_id, content_height);
             });
@@ -2143,30 +2285,6 @@ fn centered_empty_state(
             }
         },
     );
-}
-
-fn primary_action(label: &str) -> egui::Button<'_> {
-    egui::Button::new(egui::RichText::new(label).color(pulse_theme::INK).strong())
-        .fill(pulse_theme::LIME)
-        .corner_radius(egui::CornerRadius::same(6))
-}
-
-fn feature_card(ui: &mut egui::Ui, title: &str, description: &str) {
-    egui::Frame::new()
-        .fill(if ui.visuals().dark_mode {
-            pulse_theme::INK_RAISED
-        } else {
-            pulse_theme::PAPER
-        })
-        .corner_radius(egui::CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(14))
-        .show(ui, |ui| {
-            ui.set_min_width(190.0);
-            ui.set_max_width(260.0);
-            ui.strong(title);
-            ui.add_space(4.0);
-            ui.label(description);
-        });
 }
 
 fn severity_name(severity: Severity) -> &'static str {
