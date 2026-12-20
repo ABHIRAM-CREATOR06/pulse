@@ -28,10 +28,6 @@ fn main() -> eframe::Result {
         options,
         Box::new(|creation_context| {
             pulse_theme::install_fonts(&creation_context.egui_ctx);
-            pulse_theme::apply_interface_scale(
-                &creation_context.egui_ctx,
-                pulse_theme::DEFAULT_INTERFACE_SCALE,
-            );
             let mut app = PulseDesktop::default();
             if let Some(storage) = creation_context.storage {
                 if let Some(config) = eframe::get_value(storage, "dlp_config") {
@@ -43,7 +39,11 @@ fn main() -> eframe::Result {
                 if let Some(dark_theme) = eframe::get_value(storage, "dark_theme") {
                     app.dark_theme = dark_theme;
                 }
+                if let Some(scale) = eframe::get_value::<f32>(storage, "interface_scale") {
+                    app.interface_scale = supported_interface_scale(scale);
+                }
             }
+            pulse_theme::apply_interface_scale(&creation_context.egui_ctx, app.interface_scale);
             pulse_theme::apply(&creation_context.egui_ctx, app.dark_theme);
             Ok(Box::new(app))
         }),
@@ -58,6 +58,15 @@ enum Page {
     Account,
     Contacts,
     Settings,
+}
+
+const INTERFACE_SCALES: [f32; 4] = [0.9, 1.0, 1.15, 1.3];
+
+fn supported_interface_scale(scale: f32) -> f32 {
+    INTERFACE_SCALES
+        .into_iter()
+        .find(|value| (*value - scale).abs() < 0.001)
+        .unwrap_or(pulse_theme::DEFAULT_INTERFACE_SCALE)
 }
 
 struct PulseDesktop {
@@ -76,6 +85,7 @@ struct PulseDesktop {
     account_error: Option<String>,
     relay_url: String,
     dark_theme: bool,
+    interface_scale: f32,
     relay_session: Option<RelaySession>,
     relay_renew_at: Option<Instant>,
     relay_task: Option<mpsc::Receiver<RelayTaskOutput>>,
@@ -171,6 +181,7 @@ impl Default for PulseDesktop {
             account_error,
             relay_url: "http://127.0.0.1:3000".to_owned(),
             dark_theme: true,
+            interface_scale: pulse_theme::DEFAULT_INTERFACE_SCALE,
             relay_session: None,
             relay_renew_at: None,
             relay_task: None,
@@ -711,6 +722,7 @@ impl eframe::App for PulseDesktop {
         eframe::set_value(storage, "dlp_config", &self.config);
         eframe::set_value(storage, "relay_url", &self.relay_url);
         eframe::set_value(storage, "dark_theme", &self.dark_theme);
+        eframe::set_value(storage, "interface_scale", &self.interface_scale);
     }
 }
 
@@ -1912,6 +1924,22 @@ impl PulseDesktop {
         if theme_changed {
             pulse_theme::apply(ui.ctx(), self.dark_theme);
         }
+        ui.add_space(pulse_theme::SPACE_4);
+        ui.label("Interface size");
+        ui.label("Scale text and controls to suit your display.");
+        ui.horizontal_wrapped(|ui| {
+            for (scale, label) in INTERFACE_SCALES
+                .into_iter()
+                .zip(["90%", "100%", "115%", "130%"])
+            {
+                if ui
+                    .selectable_value(&mut self.interface_scale, scale, label)
+                    .changed()
+                {
+                    pulse_theme::apply_interface_scale(ui.ctx(), self.interface_scale);
+                }
+            }
+        });
         ui.add_space(8.0);
         ui.label("DLP preferences and custom rules are stored in the desktop app settings. Draft text is not saved.");
         ui.label("The local account vault uses OS credential storage. Relay access signs a challenge with the local identity key; the bearer token stays in memory and is not saved in app settings.");

@@ -1,5 +1,7 @@
 # Pulse Rust application map
 
+**Current planning estimate:** 45% complete, 55% remaining for the full product. The latest desktop compile check passed. Full workspace and hosted CI validation for the latest revision remain unverified. See the [roadmap](../docs/roadmap.md) for phase estimates and [progress summary](../progress.md) for pending work. Earlier checkpoints below are historical.
+
 ## Goal
 
 Build the Rust Pulse server and client from the Phase 0 Halonyx behavior inventory, with a new versioned protocol based on the accepted libsignal architecture. The browser Halonyx implementation remains a behavior reference and is not wire-compatible.

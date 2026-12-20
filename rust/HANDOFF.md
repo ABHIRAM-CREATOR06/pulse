@@ -1,5 +1,9 @@
 # Rust application handoff
 
+## Current status
+
+The full-product planning estimate is 45% complete and 55% remaining. The latest desktop visual and navigation changes passed a desktop compile check. Full workspace and hosted CI results for the latest revision remain unverified. See [progress](../progress.md) and the [roadmap](../docs/roadmap.md) for current pending work. The checkpoints below describe earlier work.
+
 ## Current state
 
 - `pulse-app` and `pulse-desktop` build on the current Windows MSVC toolchain.

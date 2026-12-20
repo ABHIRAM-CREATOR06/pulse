@@ -2,6 +2,21 @@
 
 Pulse is an experimental desktop messenger and loopback relay. This roadmap records work present in the repository and the remaining work described by the current protocol draft. Completion here means the capability is implemented or documented; it does not imply production readiness or an end-to-end security guarantee.
 
+**Full-product planning estimate: 45% complete, 55% remaining.** The estimate uses equal weight for the ten phases in the [revised plan](REVISED_PLAN.md), with approximate credit for partial phases. It is not a release-readiness score. The desktop compile check passed for the latest visual pass. The latest full workspace and hosted CI results remain unverified. See [progress.md](../progress.md) for the summary.
+
+| Phase | Estimated completion |
+| --- | ---: |
+| 0 · Behavior inventory | 100% |
+| 1 · Decision spikes | 50% |
+| 2 · Product and protocol specification | 80% |
+| 3 · Local state and adapter | 70% |
+| 4 · Relay and desktop integration | 70% |
+| 5 · Optional identity and discovery | 30% |
+| 6 · Groups | 0% |
+| 7 · Attachments | 0% |
+| 8 · Hardening | 40% |
+| 9 · Packaging and release | 10% |
+
 ## Completed
 
 - [x] Defined the product boundary: a new Rust protocol, not wire-compatible with the Halonyx JavaScript client; desktop first; public discovery off by default.
@@ -11,6 +26,8 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 - [x] Built the native eframe/egui desktop shell with local account setup, verified contacts, encrypted history, DLP inspection, and read-only opt-in handle lookup.
 - [x] Applied the v2 brand tokens to the desktop with a persistent dark/light preference, high-contrast experimental badge, compact navigation rail, and scrollable page content.
 - [x] Reworked the chat landing view to fill the desktop workspace, replace clipped guidance with responsive empty states, and provide direct first-run links to account, contact, relay, and privacy features.
+- [x] Improved desktop typography, sidebar structure, empty-state cards, light-mode contrast, and Chats action navigation. Added [visual previews and contrast notes](desktop-visual-tokens.md).
+- [x] Added a saved interface-size setting with 90%, 100%, 115%, and 130% options. The desktop compile check passed.
 - [x] Implemented relay challenge authentication, device registration, renewable short-lived bearer sessions, key publication/discovery, and atomic one-time pre-key claims.
 - [x] Implemented the loopback SQLite mailbox with encrypted-envelope delivery, deduplication, expiry, bounded queues, inbox acknowledgement, and sender/device isolation.
 - [x] Connected desktop relay sign-in, verified-contact session setup, encrypted send/receive, local commit before acknowledgement, unverified-message review/discard, and automatic one-time pre-key refill to a 100-key local target on sign-in.
@@ -45,3 +62,43 @@ Pulse is an experimental desktop messenger and loopback relay. This roadmap reco
 ## Current release boundary
 
 The desktop and relay are for local development. The relay is loopback-only, AT Protocol lookup is read-only, and no production release or end-to-end security guarantee is provided. See [the protocol draft](../rust/PROTOCOL.md) for implementation details and gate evidence, and [the revised plan](REVISED_PLAN.md) for the phase plan.
+
+## Delivery sequence
+
+The following milestones organize the remaining work. Check items off only when the deliverable and its evidence are available. Dates depend on staffing and platform results.
+
+### M1 · Confirm the current prototype
+
+- [x] Compile the desktop after the visual and navigation pass.
+- [ ] Record a successful full workspace run for the current revision.
+- [ ] Record hosted CI results for Windows, macOS, and Linux.
+- [ ] Walk through first-run setup, navigation, light and dark appearance, and two-client messaging on supported platforms.
+- [ ] Verify interface-size choices, persistence, and layout at the minimum window size on supported platforms.
+- [ ] Record remaining defects and link them to tracked issues.
+
+### M2 · Finish the local product experience
+
+- [ ] Specify account recovery, deletion, and multi-device user journeys.
+- [ ] Complete the outstanding recovery and lifecycle milestones above.
+- [ ] Validate chat states, retry feedback, keyboard navigation, and window resizing.
+- [ ] Update the [prototype walkthrough](PROTOTYPE.md) with confirmed platform results.
+
+### M3 · Expand messaging features
+
+- [ ] Define group creation, membership, history, and delivery expectations.
+- [ ] Deliver group conversation screens and validate multi-client behavior.
+- [ ] Define attachment size, progress, cancellation, and retry expectations.
+- [ ] Deliver attachment UI and validate transfers across supported platforms.
+- [ ] Decide whether public discovery belongs in the release scope.
+
+### M4 · Prepare a release candidate
+
+- [ ] Complete the deployment readiness gates above.
+- [ ] Choose supported operating systems and packaging formats.
+- [ ] Produce reproducible builds and installation instructions.
+- [ ] Prepare release notes, user guidance, and a maintenance plan.
+- [ ] Record a release decision against the agreed acceptance criteria.
+
+## Tracking conventions
+
+The phase percentages are planning estimates and should change when milestone evidence changes. A checked implementation item can still have separate validation work pending. Update [progress.md](../progress.md) and the README status summary when the overall estimate changes.

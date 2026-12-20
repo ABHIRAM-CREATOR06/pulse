@@ -7,7 +7,7 @@
 
 
 
-> **Prototype status (2026-12-13):** The desktop supports local accounts, out-of-band safety-number verified contacts, authenticated relay sessions, encrypted mailbox send/receive, and seven-day signed EC/Kyber pre-key refresh on sign-in and every ten minutes while connected, with retryable publication. Chat onboarding exposes account, contact, relay, and privacy actions from the empty state. The last verified Windows workspace run passed 42 tests (23 core, 19 app), including rate-limit enforcement, session renewal, and mailbox partial-ack recovery. Current SQLite quota persistence, trusted-proxy handling, and background key maintenance still need a new run; cross-platform CI and persistence recovery also remain. macOS/Linux validation, signed-key expiry, migration/recovery, and multi-host deployment hardening remain open. This is an experimental build; do not use it for sensitive communications. See the [desktop prototype walkthrough](docs/PROTOTYPE.md) and [roadmap](docs/roadmap.md).
+> **Prototype status:** Approximately **45% complete, 55% remaining** for the full planned product. The native desktop and local relay are implemented, including the latest visual hierarchy and Chats navigation improvements. The desktop compile check passed; the latest full workspace and hosted CI results remain unverified. Cross-platform validation, recovery, group conversations, attachments, optional public discovery, and release preparation remain. This is an experimental build; do not use it for sensitive communications. See the [progress estimate](progress.md), [prototype walkthrough](docs/PROTOTYPE.md), and [roadmap](docs/roadmap.md).
 
 ## What is Pulse?
 

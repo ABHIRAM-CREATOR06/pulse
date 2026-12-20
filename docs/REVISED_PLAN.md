@@ -1,6 +1,6 @@
 # Revised Pulse architecture and delivery plan
 
-Status: implementation is underway. The libsignal adapter, local vault, loopback relay, and desktop messaging path are implemented and Windows-tested. Cross-platform validation, key lifecycle, operational hardening, and later product features remain open; see [the roadmap](roadmap.md) and [current protocol gates](../rust/PROTOCOL.md).
+Status: implementation is underway. The full-product planning estimate is **45% complete, 55% remaining**, using equally weighted phases and approximate partial credit. The local desktop prototype is implemented, including the latest visual and navigation pass. The latest desktop compile check passed; current full workspace and hosted CI results remain unverified. See [the roadmap](roadmap.md) for phase estimates and pending work.
 
 ## Accepted decisions
 
@@ -54,9 +54,9 @@ The product boundary, versioned envelope, identity and trust flow, vault constra
 
 The Rust adapter, encrypted per-account vault, safety-number verification, transactional stores, and a Windows-tested two-party post-quantum session harness are implemented. Complete Linux/macOS keyring and restart checks, broader account isolation/migration/recovery coverage, and cross-platform CI before considering this phase closed.
 
-### Phase 4: versioned relay and client integration - loopback path implemented; hardening open
+### Phase 4: versioned relay and client integration - loopback path implemented; validation open
 
-The authenticated relay, key directory, transactional one-time pre-key claims, bounded SQLite mailbox, and desktop send/receive path are implemented for loopback development. Complete signed EC/Kyber pre-key rotation, IP-level rate limits, deployment hardening, and remaining integrated recovery checks. Keep the relay loopback-only until those gates pass.
+The local relay and desktop messaging path are implemented, including periodic key maintenance and rate limiting. Remaining validation and deployment readiness work is tracked in the [roadmap](roadmap.md). The relay remains loopback-only.
 
 ### Phase 5: optional ATProto identity and discovery - read-only lookup implemented
 
